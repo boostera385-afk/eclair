@@ -746,6 +746,65 @@ body {
   font-size: 11px;
 }
 
+/* Combined export: pick sources, one CSV */
+.combined-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.combined-export-title {
+  width: 100%;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.combined-export-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  flex: 1 1 auto;
+}
+
+.combined-export-sources label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.combined-export-sources input { accent-color: var(--accent); }
+
+.btn-primary-export {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.btn-primary-export:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
 /* Footer Actions */
 .footer-actions {
   display: grid;

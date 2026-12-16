@@ -119,11 +119,17 @@ test('Website source defaults to three Google pages and keeps its own result sta
   assert.equal(vm.runInContext('appState.config.websiteMaxPages', context), 3);
   assert.equal(vm.runInContext('appState.config.websiteQuery', context), '');
   context.pairs = [{ domain: 'Plumbing', area: 'Austin, TX' }, { domain: 'Roofing', area: 'Dallas, TX' }, { domain: 'plumbing', area: 'austin, tx' }];
-  assert.deepEqual([...vm.runInContext('websiteQueriesFor(pairs, "")', context)], ['Plumbing companies in Austin, TX', 'Roofing companies in Dallas, TX']);
-  assert.deepEqual([...vm.runInContext('websiteQueriesFor(pairs, "  roofers near me ")', context)], ['roofers near me']);
+  assert.deepEqual(
+    [...vm.runInContext('websiteQueriesFor(pairs, "").map(t => t.query)', context)],
+    ['Plumbing Austin TX "phone" OR "call"', 'Roofing Dallas TX "phone" OR "call"']
+  );
+  assert.deepEqual(
+    [...vm.runInContext('websiteQueriesFor(pairs, "  roofers near me ").map(t => t.query)', context)],
+    ['roofers near me "phone" OR "call"']
+  );
   assert.equal(
     vm.runInContext('buildWebsitePhoneQuery("Garage Door Companies in Dallas")', context),
-    'Garage Door Companies in Dallas ("Phone Number" OR "Call us at")'
+    'Garage Door Companies in Dallas "phone" OR "call"'
   );
   assert.equal(
     vm.runInContext('buildWebsiteSearchUrl("Garage Doors Austin, TX", 3)', context),
@@ -485,4 +491,88 @@ test('proxies saved through the local bridge become local ports, failed ones are
   assert.equal(vm.runInContext('yelpSession.proxies.length', context), 0);
   assert.equal(vm.runInContext('yelpSession.current', context), null);
   assert.ok(log.some(([kind, id]) => kind === 'notify' && id === 'eclair-bridge-offline'));
+});
+
+test('SEO Website query is built from keyword and area, and a custom query wins', async () => {
+  const { context } = loadWorker(() => 'N/A');
+  assert.equal(vm.runInContext('buildWebsitePhoneQuery("plumber", "Austin, TX")', context), 'plumber Austin TX "phone" OR "call"');
+  assert.equal(vm.runInContext('buildWebsitePhoneQuery("  Garage   Doors ", " San Jose, CA ")', context), 'Garage Doors San Jose CA "phone" OR "call"');
+  assert.equal(vm.runInContext('buildWebsitePhoneQuery("", "")', context), '');
+  // A custom query that already asks for a phone or a call is used exactly as typed.
+  assert.equal(vm.runInContext('buildWebsitePhoneQuery("roofers Miami call now")', context), 'roofers Miami call now');
+  context.pairs = [{ domain: 'Plumbing', area: 'Austin, TX' }];
+  const custom = vm.runInContext('websiteQueriesFor(pairs, "hvac Denver phone number")', context);
+  assert.equal(custom.length, 1);
+  assert.equal(custom[0].query, 'hvac Denver phone number');
+  const fromPairs = vm.runInContext('websiteQueriesFor(pairs, "")', context);
+  assert.equal(fromPairs[0].service, 'Plumbing');
+  assert.equal(fromPairs[0].area, 'Austin, TX');
+});
+
+test('the phone reader returns only valid US numbers, never ZIPs or IDs', async () => {
+  const { context } = loadWorker(() => 'N/A');
+  const read = text => vm.runInContext(`extractPhoneFromText(${JSON.stringify(text)})`, context);
+  assert.equal(read('Austin, TX 78701 · Licensed #123456 · Call (512) 555-0147'), '(512) 555-0147');
+  assert.equal(read('Call us: 512.555.0147'), '(512) 555-0147');
+  assert.equal(read('Phone +1 512 555 0147'), '(512) 555-0147');
+  assert.equal(read('Phone (512)555-0147 today'), '(512) 555-0147');
+  assert.equal(read('Call 5125550147'), '(512) 555-0147');
+  assert.equal(read('Serving 78701 and 78702 since 1998'), 'N/A');
+  assert.equal(read('Order ID 20240115093012 shipped'), 'N/A');
+  assert.equal(read('Invalid 123-456-7890 then 012 345 6789'), 'N/A');
+  assert.equal(read('N/A'), 'N/A');
+});
+
+test('the page reader prefers click-to-call links, then schema phone, then page text', async () => {
+  const { context } = loadWorker(() => 'N/A');
+  const read = html => vm.runInContext(`extractPhoneFromHtml(${JSON.stringify(html)})`, context);
+  assert.equal(read('<p>Fax 512-555-0100</p><a href="tel:+15125550199">Call</a>'), '(512) 555-0199');
+  assert.equal(read('<a href="tel:%28512%29%20555-0199">Call</a>'), '(512) 555-0199');
+  assert.equal(read('<script type="application/ld+json">{"telephone":"+1-512-555-0123"}</script><p>ZIP 78701</p>'), '(512) 555-0123');
+  assert.equal(read('<div>Call&nbsp;(512)&nbsp;555-0177 today</div>'), '(512) 555-0177');
+  assert.equal(read('<script>var id = "5125550111";</script><p>No number here, ZIP 78701</p>'), 'N/A');
+});
+
+test('Website results read numbers from Google first and open the site only when Google has none', async () => {
+  const fetched = [];
+  const pages = {
+    'https://nophone.example/': '<html><a href="tel:512-555-0188">Call</a></html>',
+    'https://deep.example/services/drain': '<p>Drain cleaning only</p>',
+    'https://deep.example/': '<footer>Call (512) 555-0166</footer>'
+  };
+  const fakeFetch = async url => {
+    fetched.push(url);
+    if (!(url in pages)) return { ok: false, headers: { get: () => 'text/html' }, text: async () => '' };
+    return { ok: true, headers: { get: () => 'text/html; charset=utf-8' }, text: async () => pages[url] };
+  };
+  const { context } = loadWorker(() => 'N/A', 'test-key', { globals: { fetch: fakeFetch, AbortController } });
+  context.chrome.tabs.sendMessage = async (_id, request) => {
+    if (request?.action !== 'GET_WEBSITE_RESULTS') return {};
+    return { data: { results: [
+      { siteName: 'Google Phone Co', metaTitle: 'Plumber Austin | (512) 555-0101', metaDescription: 'Austin TX 78701', url: 'https://googlephone.example/' },
+      { siteName: 'No Phone Co', metaTitle: 'No Phone Co', metaDescription: 'Family owned since 1998, ZIP 78701', url: 'https://nophone.example/' },
+      { siteName: 'Deep Co', metaTitle: 'Drain cleaning', metaDescription: 'Fast service', url: 'https://deep.example/services/drain' },
+      { siteName: 'Yelp', metaTitle: 'Top 10 plumbers', metaDescription: 'Best plumbers near you', url: 'https://www.yelp.com/search?find_desc=plumber' }
+    ] } };
+  };
+  context.task = { query: 'plumber Austin TX "phone" OR "call"', service: 'plumber', area: 'Austin, TX' };
+  vm.runInContext('appState.websiteSearchTabId = 99', context);
+  await vm.runInContext('scrapeWebsiteSearchPhase(task, { websiteMaxPages: 1, skipDuplicates: true })', context);
+
+  const leads = vm.runInContext('appState.websiteLeads', context);
+  const byName = Object.fromEntries(leads.map(lead => [lead.siteName, lead]));
+  assert.equal(leads.length, 4);
+  assert.equal(byName['Google Phone Co'].phone, '(512) 555-0101');
+  assert.equal(byName['Google Phone Co'].phoneSource, 'Google');
+  assert.equal(byName['No Phone Co'].phone, '(512) 555-0188');
+  assert.equal(byName['No Phone Co'].phoneSource, 'Website');
+  assert.equal(byName['Deep Co'].phone, '(512) 555-0166');
+  assert.equal(byName['Yelp'].phone, 'N/A');
+  assert.equal(byName['Deep Co'].service, 'plumber');
+  assert.equal(byName['Deep Co'].area, 'Austin, TX');
+  assert.equal(byName['Deep Co'].query, 'plumber Austin TX "phone" OR "call"');
+  // Google's number was enough for the first site, and directory sites are never opened.
+  assert.ok(!fetched.some(url => url.includes('googlephone.example')));
+  assert.ok(!fetched.some(url => url.includes('yelp.com')));
+  assert.deepEqual(fetched.filter(url => url.includes('deep.example')), ['https://deep.example/services/drain', 'https://deep.example/']);
 });

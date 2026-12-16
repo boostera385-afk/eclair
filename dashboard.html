@@ -95,7 +95,7 @@
           <div class="dash-input-sub dash-website-query">
             <label for="dashWebsiteQuery">Website Google Query</label>
             <input type="text" id="dashWebsiteQuery" placeholder="Leave empty to search each Category &amp; Area" value="">
-            <span class="dash-field-hint">Empty = one Google search per Category &amp; Area pair. Adds “Phone Number” OR “Call us at”.</span>
+            <span class="dash-field-hint">Empty = one Google search per Category &amp; Area pair, like: plumber Austin TX "phone" OR "call". Sites with no number on Google are opened once to find it.</span>
           </div>
 
           <div class="dash-settings-row">
@@ -198,8 +198,23 @@
               <polyline points="7 10 12 15 17 10"></polyline>
               <line x1="12" y1="15" x2="12" y2="3"></line>
             </svg>
-            Export CSV
+            Export view
           </button>
+
+          <!-- Export several sources into one sheet -->
+          <div class="dash-export-group" role="group" aria-label="Export selected sources to one CSV">
+            <label><input type="checkbox" id="dashExportPickYelp" checked> Yelp</label>
+            <label><input type="checkbox" id="dashExportPickMaps" checked> Maps</label>
+            <label><input type="checkbox" id="dashExportPickWeb" checked> Websites</label>
+            <button id="dashBtnExportSelected" class="action-btn action-btn-primary" title="Export the selected sources as one CSV with the same columns">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              Export selected
+            </button>
+          </div>
 
           <button id="dashBtnClear" class="action-btn action-btn-danger" title="Clear saved businesses">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
@@ -324,6 +339,7 @@
   <div id="toast" class="toast"></div>
 
   <script src="license_ui.js"></script>
+  <script src="export_utils.js"></script>
   <script src="dashboard.js"></script>
 </body>
 </html>

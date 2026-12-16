@@ -7,7 +7,7 @@
 **by [Pastry Marketing](https://github.com/boostera385-afk)**
 
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
-[![Version](https://img.shields.io/badge/version-1.3.0-2ea043)](manifest.json)
+[![Version](https://img.shields.io/badge/version-1.3.1-2ea043)](manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Chrome](https://img.shields.io/badge/Chrome-Side%20Panel-4285F4?logo=googlechrome&logoColor=white)](#requirements)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](proxy-bridge/)
@@ -69,8 +69,8 @@ for activation.
 |---|---|---|
 | 🔎 | **Three lead sources** | Yelp, Google Maps, and organic Google Search website results in one run |
 | 🧩 | **Category + Area pairs** | Repeatable rows; add as many search pairs as you need with **+ Add Pair** |
-| 🎯 | **Smart website query** | Auto-builds `Category in Area` queries and appends `("Phone Number" OR "Call us at")` to focus on pages with contact details |
-| 📥 | **CSV + JSON export** | Per-source CSV with UTF-8 BOM (opens cleanly in Excel) and a full JSON snapshot |
+| 🎯 | **SEO website query** | Builds `keyword area "phone" OR "call"` queries so numbers show on page one, and opens a site once when Google shows no number |
+| 📥 | **One-click combined export** | Tick Yelp, Google Maps and Websites and export them into one CSV with the same columns, plus per-source CSVs |
 | 🖥️ | **Live dashboard** | Real-time streaming, search, filter, copy table and export |
 | 🗂️ | **Auto-deduplication** | Duplicate destination URLs and already-saved businesses are skipped |
 | 🐢 | **Human-like pacing** | Randomized delays and cooldowns to reduce blocks |
@@ -171,15 +171,22 @@ The fast path (full walkthrough in **[SETUP.md](SETUP.md)**):
 
 ### 🌐 Websites (Google Search)
 - Optional **Website Google Query** field.
-  - **Empty** → one Google search per Category + Area pair
-    (e.g. `Plumbing companies in Austin, TX`).
-  - **Filled** → runs your single custom query.
-- Automatically appends `("Phone Number" OR "Call us at")` to focus on pages
-  whose snippets contain contact details.
+  - **Empty** → one SEO Google search per Category + Area pair, built so
+    phone numbers show on the first page
+    (e.g. `Plumbing Austin TX "phone" OR "call"`).
+  - **Filled** → your custom query takes priority. `"phone" OR "call"` is added
+    unless the query already mentions a phone or a call.
+- The phone number is read from the result's **title and snippet**. Only valid
+  US numbers are kept, always as `(XXX) XXX-XXXX`; a ZIP, ID or date is never
+  saved as a phone.
+- When Google shows no number, Eclair reads the **business's own page** once
+  (the result page, then its homepage) and takes the number from a
+  click-to-call link, the schema.org phone, or the page text. Directory sites
+  such as Yelp, Facebook or Angi are not opened.
 - Reads **3 Google result pages** by default (options: 1, 3, 5, 10, 20).
 - **Skips** sponsored/ad results. Duplicate destination URLs are skipped.
-- Saves: **Site Name, Meta Title, Phone Number (from the Google description),
-  URL, Query (effective), Google Page**.
+- Saves: **Site Name, Meta Title, Phone Number, where the number came from
+  (Google or Website), URL, Service, Area, Query (effective), Google Page**.
 - Descriptions and breadcrumbs are **not** saved. Missing values show as `N/A`.
 
 > 💡 Google Maps and Websites may report **0 new** if the businesses were already
@@ -189,9 +196,26 @@ The fast path (full walkthrough in **[SETUP.md](SETUP.md)**):
 
 ## Exports
 
-Exports are generated from the **Dashboard**. Each source produces a dedicated
-CSV (with a UTF-8 BOM so Excel opens it correctly) plus a consolidated **JSON**
-snapshot. File names follow `Eclair_<Tag>_<date>.csv`.
+### Export selected (one sheet, all sources)
+
+Both the **side panel** and the **dashboard** have Yelp, Google Maps and Websites
+checkboxes and an **Export selected** button. One click writes every selected
+source into **one CSV** where every row has the same columns:
+
+| A | B | C | D | E | F | G | H |
+|---|---|---|---|---|---|---|---|
+| Source | Business Name | Phone Number | Service | Area/Address | Listing Link | Website | Query |
+
+- Every phone number is written as `(XXX) XXX-XXXX`, whatever source it came from.
+- Rows are grouped Yelp, then Google Maps, then Websites.
+- UTF-8 BOM, CRLF line endings and fully quoted cells, so Excel and Google
+  Sheets keep names with commas or quotes in one column.
+- File name: `Eclair_AllSources_<date>.csv` (or e.g. `Eclair_Yelp_Websites_<date>.csv`).
+
+### Per-source exports
+
+Each source can still be exported on its own (with a UTF-8 BOM so Excel opens
+it correctly). File names follow `Eclair_<Tag>_<date>.csv`.
 
 | Source | File tag | CSV columns |
 |---|---|---|
@@ -300,6 +324,7 @@ Eclair/
 ├── content_detail.js          # Content script: Yelp listing detail pages
 ├── content_maps.js            # Content script: Google Maps
 ├── content_web_search.js      # Content script: Google Search (websites)
+├── export_utils.js            # Combined export: one column layout for all sources
 ├── license_catalog.js         # Bundled fingerprint catalog
 ├── license_verify.js          # Local key verification
 ├── license_ui.js / license.css# Shared license UI
@@ -330,8 +355,11 @@ Run the test suite with **Node's built-in test runner** (no dependencies):
 node --test
 ```
 
-Covers background orchestration, license verification, and the web-search
-content script.
+Covers background orchestration, the website query builder and phone reader,
+the combined export, license verification, and the web-search content script.
+
+The license tests read keys from a sibling `../license-issuer` folder that is
+not part of this repository, so they fail when that folder is absent.
 
 ---
 

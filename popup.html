@@ -208,7 +208,7 @@
             </svg>
             <input type="text" id="websiteQuery" placeholder="Leave empty to search each Category &amp; Area" value="" autocomplete="off">
           </div>
-          <span class="website-query-hint">Empty = one Google search per Category &amp; Area pair. Adds “Phone Number” OR “Call us at”.</span>
+          <span class="website-query-hint">Empty = one Google search per Category &amp; Area pair, like: plumber Austin TX "phone" OR "call". Sites with no number on Google are opened once to find it.</span>
         </div>
 
         <!-- Scraping Settings Bar: Speed / Concurrency, Max Pages, Delay -->
@@ -449,6 +449,24 @@
         </div>
       </section>
 
+      <!-- Export several sources into one sheet -->
+      <section class="combined-export" aria-labelledby="combinedExportTitle">
+        <div class="combined-export-title" id="combinedExportTitle">Export to one sheet</div>
+        <div class="combined-export-sources" role="group" aria-label="Sources to export">
+          <label><input type="checkbox" id="exportPickYelp" checked> Yelp</label>
+          <label><input type="checkbox" id="exportPickMaps" checked> Google Maps</label>
+          <label><input type="checkbox" id="exportPickWeb" checked> Websites</label>
+        </div>
+        <button id="btnExportSelected" class="btn-primary-export" title="Export the selected sources as one CSV with the same columns">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          Export selected
+        </button>
+      </section>
+
       <!-- Quick Export & Lead Actions -->
       <section class="footer-actions">
         <button id="btnExportCsv" class="btn-secondary" title="Export as CSV for Excel/Sheets">
@@ -475,6 +493,7 @@
   <div id="toast" class="toast"></div>
 
   <script src="license_ui.js"></script>
+  <script src="export_utils.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

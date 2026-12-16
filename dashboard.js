@@ -764,6 +764,33 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast('CSV downloaded.');
   });
 
+  // 10b. EXPORT SELECTED SOURCES (one sheet, same columns for every source)
+  const dashBtnExportSelected = document.getElementById('dashBtnExportSelected');
+  if (dashBtnExportSelected) {
+    dashBtnExportSelected.addEventListener('click', () => {
+      const selected = [
+        document.getElementById('dashExportPickYelp')?.checked && 'yelp',
+        document.getElementById('dashExportPickMaps')?.checked && 'maps',
+        document.getElementById('dashExportPickWeb')?.checked && 'web'
+      ].filter(Boolean);
+      if (selected.length === 0) {
+        showToast('Select at least one source to export.');
+        return;
+      }
+      const { rows, csv } = EclairExport.buildCombinedCsv({
+        yelp: allLeads,
+        maps: allMapsLeads,
+        web: allWebsiteLeads
+      }, selected);
+      if (rows.length === 0) {
+        showToast('No businesses in the selected sources.');
+        return;
+      }
+      downloadFile(csv, `Eclair_${EclairExport.combinedFileTag(selected)}_${formatDateForFile()}.csv`, 'text/csv;charset=utf-8;');
+      showToast(`Exported ${rows.length} businesses to one CSV.`);
+    });
+  }
+
   // 11. CLEAR DATA (active view)
   dashBtnClear.addEventListener('click', () => {
     if (currentView === 'websites') {

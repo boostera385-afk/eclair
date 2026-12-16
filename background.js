@@ -126,7 +126,10 @@ const licenseReady = new Promise(resolve => chrome.storage.local.get(['yelpCrmSt
       const { metaDescription, breadcrumb, ...kept } = lead;
       return {
         ...kept,
-        phone: lead.phone || extractPhoneFromText(metaDescription)
+        // Older versions could save a ZIP or an ID as the phone; keep only real numbers.
+        phone: validateAccuratePhoneNumber(lead.phone) !== 'N/A'
+          ? validateAccuratePhoneNumber(lead.phone)
+          : extractPhoneFromText(metaDescription)
       };
     });
   }
@@ -452,17 +455,124 @@ function isWebsiteDuplicate(url) {
   return !!key && appState.websiteLeads.some(lead => listingKey(lead.url) === key);
 }
 
+// US phone candidates: (415) 555-0199, 415.555.0199, 415-555-0199,
+// +1 415 555 0199, (415)555-0199 and plain 4155550199.
+const US_PHONE_CANDIDATE = /(?:\+?1[\s.\-]*)?(?:\(\s*\d{3}\s*\)|\b\d{3})[\s.\-]*\d{3}[\s.\-]*\d{4}\b/g;
+
+/**
+ * Returns the first valid US number in the text as "(XXX) XXX-XXXX", or 'N/A'.
+ * Text that only looks like a number (a ZIP, an ID, a date) is never returned.
+ */
 function extractPhoneFromText(text) {
   if (!text || text === 'N/A') return 'N/A';
-  const source = String(text);
-  const candidates = source.match(/(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4}\b|\b\d{10,15}\b/g) || [];
-
+  const candidates = String(text).match(US_PHONE_CANDIDATE) || [];
   for (const candidate of candidates) {
-    const digits = candidate.replace(/\D/g, '');
-    if (digits.length < 7 || digits.length > 15) continue;
-    const usFormatted = validateAccuratePhoneNumber(candidate);
-    if (usFormatted !== 'N/A') return usFormatted;
-    return candidate.replace(/\s+/g, ' ').trim();
+    const formatted = validateAccuratePhoneNumber(candidate);
+    if (formatted !== 'N/A') return formatted;
+  }
+  return 'N/A';
+}
+
+// Sites whose homepage belongs to a directory, not to the business itself.
+const WEBSITE_DIRECTORY_HOSTS = [
+  'yelp.', 'google.', 'facebook.com', 'instagram.com', 'linkedin.com', 'youtube.com',
+  'twitter.com', 'x.com', 'tiktok.com', 'pinterest.com', 'reddit.com', 'wikipedia.org',
+  'angi.com', 'angieslist.com', 'homeadvisor.com', 'thumbtack.com', 'bbb.org',
+  'yellowpages.com', 'nextdoor.com', 'houzz.com', 'porch.com', 'mapquest.com',
+  'manta.com', 'chamberofcommerce.com', 'bizapedia.com', 'superpages.com', 'tripadvisor.'
+];
+
+function isDirectoryHost(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    return WEBSITE_DIRECTORY_HOSTS.some(entry => entry.endsWith('.')
+      ? host.startsWith(entry) || host.includes(`.${entry}`)
+      : host === entry || host.endsWith(`.${entry}`));
+  } catch (_) {
+    return true;
+  }
+}
+
+function decodeHtmlEntities(text) {
+  return String(text)
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(parseInt(code, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+/**
+ * Finds the business number in a page's HTML. Click-to-call links come first,
+ * then a schema.org "telephone" value, then the visible page text.
+ */
+function extractPhoneFromHtml(html) {
+  if (!html) return 'N/A';
+  const source = String(html);
+
+  const telLinks = source.match(/href\s*=\s*["']?\s*tel:[^"'\s>]+/gi) || [];
+  for (const link of telLinks) {
+    let value = link.replace(/^href\s*=\s*["']?\s*tel:/i, '');
+    try { value = decodeURIComponent(value); } catch (_) { /* keep raw */ }
+    const phone = validateAccuratePhoneNumber(value);
+    if (phone !== 'N/A') return phone;
+  }
+
+  const schemaPhones = source.match(/"telephone"\s*:\s*"[^"]{7,40}"/gi) || [];
+  for (const entry of schemaPhones) {
+    const phone = extractPhoneFromText(entry.replace(/^"telephone"\s*:\s*/i, ''));
+    if (phone !== 'N/A') return phone;
+  }
+
+  const visible = decodeHtmlEntities(source
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' '));
+  return extractPhoneFromText(visible);
+}
+
+/**
+ * Fallback for a Website result whose Google title and snippet show no number:
+ * reads the result page, then the site's homepage if that is a different page.
+ * Each site is read at most once per page; nothing is clicked or submitted.
+ */
+async function fetchSitePhone(resultUrl, timeoutMs = 8000) {
+  if (typeof fetch !== 'function' || !resultUrl || isDirectoryHost(resultUrl)) return 'N/A';
+  let targets;
+  try {
+    const parsed = new URL(resultUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'N/A';
+    const homepage = `${parsed.origin}/`;
+    targets = listingKey(resultUrl) === listingKey(homepage) ? [homepage] : [parsed.href, homepage];
+  } catch (_) {
+    return 'N/A';
+  }
+
+  for (const target of targets) {
+    if (appState.status !== 'running') break;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const response = await fetch(target, {
+        credentials: 'omit',
+        redirect: 'follow',
+        signal: controller ? controller.signal : undefined
+      });
+      if (!response || !response.ok) continue;
+      const type = response.headers && response.headers.get ? (response.headers.get('content-type') || '') : '';
+      if (type && !/html|text/i.test(type)) continue;
+      const html = String(await response.text()).slice(0, 800000);
+      const phone = extractPhoneFromHtml(html);
+      if (phone !== 'N/A') return phone;
+    } catch (_) {
+      // Unreachable or slow site: try the next target.
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
   return 'N/A';
 }
@@ -934,48 +1044,72 @@ function buildWebsiteSearchUrl(query, page = 1) {
   return `https://www.google.com/search?q=${encodeURIComponent(String(query || '').trim())}&hl=en&num=10&filter=0&start=${start}`;
 }
 
-function buildWebsitePhoneQuery(query) {
-  const baseQuery = String(query || '').trim();
-  if (!baseQuery) return '';
-  return `${baseQuery} ("Phone Number" OR "Call us at")`;
+const WEBSITE_PHONE_TERMS = '"phone" OR "call"';
+
+/**
+ * SEO query that brings phone numbers onto Google's first page:
+ *   buildWebsitePhoneQuery('plumber', 'Austin, TX') -> plumber Austin TX "phone" OR "call"
+ * Called with one argument it treats the text as a custom query and adds the
+ * phone terms only when the query does not already ask for a phone or a call.
+ */
+function buildWebsitePhoneQuery(keyword, area) {
+  const tidy = value => String(value || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+  if (area === undefined) {
+    const custom = String(keyword || '').replace(/\s+/g, ' ').trim();
+    if (!custom) return '';
+    return /\b(phone|call)\b/i.test(custom) ? custom : `${custom} ${WEBSITE_PHONE_TERMS}`;
+  }
+  const base = [tidy(keyword), tidy(area)].filter(Boolean).join(' ');
+  return base ? `${base} ${WEBSITE_PHONE_TERMS}` : '';
 }
 
 /**
- * Website source for a run: the custom query if one was typed, otherwise one
- * Google query per Category & Area pair ("Plumbing companies in Austin, TX").
+ * Website source for a run: the custom query if one was typed (it takes
+ * priority), otherwise one SEO query per Category & Area pair.
+ * Returns [{ query, service, area }].
  */
 function websiteQueriesFor(searchPairs, customQuery) {
   const custom = String(customQuery || '').trim();
-  if (custom) return [custom];
+  if (custom) return [{ query: buildWebsitePhoneQuery(custom), service: 'N/A', area: 'N/A' }];
   const seen = new Set();
-  return (searchPairs || [])
-    .filter(pair => (pair.domain || '').trim() && (pair.area || '').trim())
-    .map(pair => `${pair.domain.trim()} companies in ${pair.area.trim()}`)
-    .filter(query => !seen.has(query.toLowerCase()) && seen.add(query.toLowerCase()));
+  const tasks = [];
+  for (const pair of searchPairs || []) {
+    const service = String(pair.domain || '').trim();
+    const area = String(pair.area || '').trim();
+    if (!service || !area) continue;
+    const query = buildWebsitePhoneQuery(service, area);
+    const key = query.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tasks.push({ query, service, area });
+  }
+  return tasks;
 }
 
 async function scrapeWebsitesForRun(searchPairs, userConfig) {
   const custom = String(userConfig.websiteQuery || '').trim();
-  const queries = websiteQueriesFor(searchPairs, custom);
-  if (queries.length === 0) {
+  const tasks = websiteQueriesFor(searchPairs, custom);
+  if (tasks.length === 0) {
     addLog('[Web] No Website query and no Category & Area pair; skipping Website results.', 'warn');
     return;
   }
-  if (!custom) addLog(`[Web] Searching Google for each pair: ${queries.join(' · ')}`, 'info');
-  for (let i = 0; i < queries.length; i++) {
+  if (!custom) addLog(`[Web] Searching Google for each pair: ${tasks.map(t => t.query).join(' · ')}`, 'info');
+  for (let i = 0; i < tasks.length; i++) {
     if (appState.status !== 'running' || sourceHalted.web) break;
-    await scrapeWebsiteSearchPhase(queries[i], userConfig, queries.length > 1 ? `${i + 1}/${queries.length} ` : '');
+    await scrapeWebsiteSearchPhase(tasks[i], userConfig, tasks.length > 1 ? `${i + 1}/${tasks.length} ` : '');
   }
   appState.config.websiteQuery = custom;
 }
 
 /**
- * Website source: scrape organic Google Search cards for one independent query.
- * Google exposes the requested site/title/description directly in the result
- * card, so destination sites are not opened. Descriptions are used only to
- * detect phone numbers and are not stored.
+ * Website source: scrape organic Google Search cards for one query. The phone
+ * number is read from the result's title and snippet; when Google shows none,
+ * the business's own page is read once (see fetchSitePhone). Descriptions are
+ * used only to detect phone numbers and are not stored.
+ * task: { query, service, area } from websiteQueriesFor, or a plain query string.
  */
-async function scrapeWebsiteSearchPhase(rawQuery, userConfig, label = '') {
+async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
+  const taskInfo = typeof task === 'string' ? { query: buildWebsitePhoneQuery(task), service: 'N/A', area: 'N/A' } : (task || {});
   if (!appState.websiteSearchTabId) {
     const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
     appState.websiteSearchTabId = tab.id;
@@ -984,13 +1118,13 @@ async function scrapeWebsiteSearchPhase(rawQuery, userConfig, label = '') {
   const requestedPages = parseInt(userConfig.websiteMaxPages, 10);
   const maxPages = Number.isFinite(requestedPages) && requestedPages > 0 ? Math.min(requestedPages, 20) : 3;
   appState.config.websiteMaxPages = maxPages;
-  const baseQuery = String(rawQuery || '').trim();
-  appState.config.websiteQuery = baseQuery;
-  if (!baseQuery) {
+  const query = String(taskInfo.query || '').trim();
+  const baseQuery = query;
+  if (!query) {
     addLog('[Web] Website query is empty; skipping Website results.', 'warn');
     return;
   }
-  const query = buildWebsitePhoneQuery(baseQuery);
+  const openSites = userConfig.websiteOpenSites !== false;
 
   const taskHeader = `[Web ${label}]`.replace(' ]', ']') + ` ${query}`;
   const seenPageSignatures = new Set();
@@ -1049,15 +1183,46 @@ async function scrapeWebsiteSearchPhase(rawQuery, userConfig, label = '') {
 
         let added = 0;
         let skipped = 0;
+        let fromSites = 0;
+        const fresh = [];
         for (const result of results) {
           if (!result.url) continue;
           if (userConfig.skipDuplicates !== false && isWebsiteDuplicate(result.url)) { skipped++; continue; }
+          if (fresh.some(item => listingKey(item.result.url) === listingKey(result.url))) continue;
+          const fromGoogle = extractPhoneFromText(`${result.metaTitle || ''} \n ${result.metaDescription || ''}`);
+          fresh.push({ result, phone: fromGoogle, phoneSource: fromGoogle !== 'N/A' ? 'Google' : 'N/A' });
+        }
+
+        // Google showed no number for these: read each business's own page once.
+        const missing = openSites ? fresh.filter(item => item.phone === 'N/A') : [];
+        if (missing.length) {
+          setSourceStatus('web', 'running', `${label}${baseQuery} · reading ${missing.length} sites for numbers`);
+          let next = 0;
+          const readSite = async () => {
+            while (next < missing.length && appState.status === 'running' && !sourceHalted.web) {
+              const item = missing[next++];
+              const phone = await fetchSitePhone(item.result.url);
+              if (phone !== 'N/A') {
+                item.phone = phone;
+                item.phoneSource = 'Website';
+                fromSites++;
+              }
+            }
+          };
+          await Promise.all([readSite(), readSite(), readSite()]);
+        }
+
+        for (const item of fresh) {
+          if (userConfig.skipDuplicates !== false && isWebsiteDuplicate(item.result.url)) { skipped++; continue; }
           appState.websiteLeads.unshift({
             id: 'web_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6),
-            siteName: result.siteName || 'N/A',
-            metaTitle: result.metaTitle || 'N/A',
-            phone: extractPhoneFromText(result.metaDescription),
-            url: result.url,
+            siteName: item.result.siteName || 'N/A',
+            metaTitle: item.result.metaTitle || 'N/A',
+            phone: item.phone,
+            phoneSource: item.phoneSource,
+            url: item.result.url,
+            service: taskInfo.service || 'N/A',
+            area: taskInfo.area || 'N/A',
             query,
             pageScraped: page,
             timestamp: new Date().toLocaleString()
@@ -1070,7 +1235,7 @@ async function scrapeWebsiteSearchPhase(rawQuery, userConfig, label = '') {
         webSkipped += skipped;
         webSkippedRunTotal += skipped;
         if (sourceStatus.web) sourceStatus.web.doneNote = `${webSkippedRunTotal} already saved (skipped)`;
-        appState.progress.pageStatusMessage = `${taskHeader} — Page ${page}: ${added} new, ${skipped} already saved (skipped).`;
+        appState.progress.pageStatusMessage = `${taskHeader} — Page ${page}: ${added} new (${fromSites} numbers read from the sites), ${skipped} already saved (skipped).`;
         addLog(appState.progress.pageStatusMessage, 'success');
         await saveState();
 

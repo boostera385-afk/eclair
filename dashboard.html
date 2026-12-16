@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eclair's - Dashboard</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <link rel="stylesheet" href="license.css">
+</head>
+<body class="license-locked">
+  <section class="license-gate" aria-labelledby="licenseTitle">
+    <div class="license-brand">
+      <img src="icons/eclair-mark.png" alt="" class="license-brand-mark">
+      <div class="license-brand-text">
+        <span id="licenseTitle" class="license-brand-name">Eclair's</span>
+        <span class="license-brand-by">by Pastry Marketing</span>
+      </div>
+    </div>
+    <p>Enter your 15-digit license key to continue.</p>
+    <form id="licenseForm">
+      <label for="licenseKey">License key</label>
+      <input id="licenseKey" type="text" inputmode="numeric" pattern="[0-9]{10,15}" minlength="10" maxlength="15" required spellcheck="false" autocomplete="off" placeholder="15-digit key">
+      <button id="licenseActivate" type="submit">Activate</button>
+    </form>
+    <p id="licenseMessage" class="license-message" role="status"></p>
+  </section>
+  <div class="dashboard-layout">
+    <!-- Sidebar Navigation -->
+    <aside class="dashboard-sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <img src="icons/eclair-mark.png" alt="" class="brand-mark">
+          <div class="brand-text">
+            <span class="brand-name">Eclair's</span>
+            <span class="brand-tagline">by Pastry Marketing</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Control Hub in Sidebar -->
+      <div class="sidebar-scraper-card">
+        <div class="scraper-card-header">
+          <div class="scraper-card-title-row">
+            <span class="card-title">Search</span>
+            <span id="dashTargetBadge" class="target-count-badge">1 Search</span>
+          </div>
+          <div id="dashStatusBadge" class="status-badge status-idle">
+            <span class="status-dot"></span>
+            <span id="dashStatusText">IDLE</span>
+          </div>
+        </div>
+
+        <div class="sidebar-inputs">
+          <div class="dash-pair-header">
+            <span class="dash-pair-title">Category &amp; Area</span>
+            <button type="button" id="dashBtnAddPair" class="btn-dash-add" title="Add another Category & Area search">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              <span>Add</span>
+            </button>
+          </div>
+
+          <!-- Dynamic Search Pairs in Sidebar (Horizontal Line) -->
+          <div id="dashSearchPairsContainer" class="dash-pairs-container">
+            <div class="dash-pair-row" data-row-id="1">
+              <div class="dash-pair-inputs">
+                <div class="dash-input-sub">
+                  <label>Category</label>
+                  <input type="text" class="dash-input-domain" placeholder="e.g. Garage Doors" value="Garage Doors" />
+                </div>
+                <div class="dash-input-sub">
+                  <label>Area</label>
+                  <input type="text" class="dash-input-area" placeholder="e.g. San Jose, CA" value="San Jose, CA" />
+                </div>
+              </div>
+              <div class="dash-pair-actions">
+                <button type="button" class="btn-dash-row-action btn-dash-row-add" title="Add another Category and Area row">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="dash-source-row" aria-label="Data sources">
+            <label><input type="checkbox" id="dashSourceYelp" checked> Yelp</label>
+            <label><input type="checkbox" id="dashSourceMaps" checked> Google Maps</label>
+            <label><input type="checkbox" id="dashSourceWebsites" checked> Websites</label>
+          </div>
+
+          <div class="dash-input-sub dash-website-query">
+            <label for="dashWebsiteQuery">Website Google Query</label>
+            <input type="text" id="dashWebsiteQuery" placeholder="Leave empty to search each Category &amp; Area" value="">
+            <span class="dash-field-hint">Empty = one Google search per Category &amp; Area pair. Adds “Phone Number” OR “Call us at”.</span>
+          </div>
+
+          <div class="dash-settings-row">
+            <div>
+              <label for="dashConcurrency">Yelp Tabs</label>
+              <select id="dashConcurrency">
+                <option value="1" selected>1 tab (safest)</option>
+                <option value="2">2 tabs</option>
+                <option value="3">3 tabs (risky)</option>
+              </select>
+            </div>
+            <div>
+              <label for="dashMaxPages">Yelp / Maps</label>
+              <select id="dashMaxPages">
+                <option value="1">1</option>
+                <option value="3">3</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="0" selected>All</option>
+              </select>
+            </div>
+            <div>
+              <label for="dashWebsitePages">Website Pages</label>
+              <select id="dashWebsitePages">
+                <option value="1">1</option>
+                <option value="3" selected>3</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="20">20</option>
+              </select>
+            </div>
+            <div>
+              <label for="dashDelay">Delay</label>
+              <select id="dashDelay">
+                <option value="1.0">1.0s</option>
+                <option value="1.5" selected>1.5s</option>
+                <option value="2.5">2.5s</option>
+                <option value="4.0">4.0s</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="sidebar-buttons">
+          <button id="dashBtnStart" class="btn btn-start">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+            Start
+          </button>
+          <button id="dashBtnStop" class="btn btn-stop" disabled>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+            </svg>
+            Stop
+          </button>
+        </div>
+      </div>
+
+      <!-- Live Activity Feed -->
+      <div class="sidebar-log-box">
+        <div class="log-title-row">
+          <span class="log-title">Activity</span>
+          <span id="dashActivityStatus" class="log-status">Idle</span>
+        </div>
+        <div id="dashLogStream" class="dash-log-stream">
+          <div class="log-entry log-info">
+            <span class="log-msg">Ready to start.</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="dashboard-main">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-search">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="text" id="tableSearch" placeholder="Search businesses..." />
+        </div>
+
+        <div class="topbar-actions">
+          <!-- Copy Table Action Button -->
+          <button id="dashBtnCopyTable" class="action-btn" title="Copy entire table to clipboard formatted for Excel/Sheets">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+            Copy
+          </button>
+
+          <!-- Export CSV -->
+          <button id="dashBtnExportCsv" class="action-btn action-btn-primary" title="Export as CSV for Excel or Google Sheets">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Export CSV
+          </button>
+
+          <button id="dashBtnClear" class="action-btn action-btn-danger" title="Clear saved businesses">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
+
+          <!-- Theme Toggle -->
+          <button id="dashThemeToggle" class="action-btn icon-only" title="Toggle Theme">
+            <svg id="dashIconSun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
+            <svg id="dashIconMoon" class="hidden" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Leads Data Table Card -->
+      <div class="table-container">
+        <!-- Source View Tabs -->
+        <div class="view-tabs">
+          <button class="view-tab active" data-view="yelp">Yelp <span class="view-tab-count" id="tabCountYelp">0</span></button>
+          <button class="view-tab" data-view="maps">Google Maps <span class="view-tab-count" id="tabCountMaps">0</span></button>
+          <button class="view-tab" data-view="websites">Websites <span class="view-tab-count" id="tabCountWebsites">0</span></button>
+        </div>
+
+        <!-- Live Page Status Banner -->
+        <div id="dashLiveBanner" class="dash-live-banner">
+          <span id="dashLiveBannerText">Enter a category and area to begin.</span>
+        </div>
+
+        <table class="leads-table" id="leadsTable">
+          <thead>
+            <tr>
+              <th style="width: 45px;">#</th>
+              <th>Company Name</th>
+              <th>Link</th>
+              <th>Service</th>
+              <th>Mobile Number</th>
+              <th>Get Directions</th>
+              <th>Website</th>
+              <th style="width: 70px; text-align: center;">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="tableBody">
+            <tr class="empty-row">
+              <td colspan="8">
+                <div class="empty-state">
+                  <h3>No businesses yet</h3>
+                  <p>Enter a category and area, then select Start.</p>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Google Maps table (separate view) -->
+        <table class="leads-table" id="mapsLeadsTable" style="display: none;">
+          <thead>
+            <tr>
+              <th style="width: 45px;">#</th>
+              <th>Business Name</th>
+              <th>Mobile Number</th>
+              <th>Service</th>
+              <th>Area</th>
+              <th>Link</th>
+              <th>Site</th>
+              <th style="width: 70px; text-align: center;">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="mapsTableBody">
+            <tr class="empty-row">
+              <td colspan="8">
+                <div class="empty-state">
+                  <h3>No Google Maps businesses yet</h3>
+                  <p>Enable Google Maps as a source, then select Start.</p>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Google Search Website results table (separate view) -->
+        <table class="leads-table" id="websiteLeadsTable" style="display: none;">
+          <thead>
+            <tr>
+              <th style="width: 45px;">#</th>
+              <th>Site Name</th>
+              <th>Meta Title</th>
+              <th>Phone Number</th>
+              <th>URL</th>
+              <th style="width: 70px; text-align: center;">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="websiteTableBody">
+            <tr class="empty-row">
+              <td colspan="6">
+                <div class="empty-state">
+                  <h3>No Website results yet</h3>
+                  <p>Enable Websites as a source, then select Start.</p>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast"></div>
+
+  <script src="license_ui.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>

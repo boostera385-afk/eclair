@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eclair's</title>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="license.css">
+</head>
+<body class="license-locked">
+  <section class="license-gate" aria-labelledby="licenseTitle">
+    <div class="license-brand">
+      <img src="icons/eclair-mark.png" alt="" class="license-brand-mark">
+      <div class="license-brand-text">
+        <span id="licenseTitle" class="license-brand-name">Eclair's</span>
+        <span class="license-brand-by">by Pastry Marketing</span>
+      </div>
+    </div>
+    <p>Enter your 15-digit license key to continue.</p>
+    <form id="licenseForm">
+      <label for="licenseKey">License key</label>
+      <input id="licenseKey" type="text" inputmode="numeric" pattern="[0-9]{10,15}" minlength="10" maxlength="15" required spellcheck="false" autocomplete="off" placeholder="15-digit key">
+      <button id="licenseActivate" type="submit">Activate</button>
+    </form>
+    <p id="licenseMessage" class="license-message" role="status"></p>
+  </section>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand">
+        <img src="icons/eclair-mark.png" alt="" class="brand-mark">
+        <div class="brand-text">
+          <span class="brand-name">Eclair's</span>
+          <span class="brand-tagline">by Pastry Marketing</span>
+        </div>
+      </div>
+      
+      <div class="header-actions">
+        <!-- Status Indicator -->
+        <div id="statusBadge" class="status-badge status-idle">
+          <span class="status-dot"></span>
+          <span id="statusText">IDLE</span>
+        </div>
+
+        <!-- Dashboard Button -->
+        <button id="btnOpenDashboard" class="icon-btn" title="Open dashboard" aria-label="Open dashboard">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <line x1="3" y1="9" x2="21" y2="9"></line>
+            <line x1="9" y1="21" x2="9" y2="9"></line>
+          </svg>
+        </button>
+
+        <!-- Theme Toggle -->
+        <button id="themeToggle" class="icon-btn" title="Toggle Theme" aria-label="Toggle Theme">
+          <svg id="themeIconSun" class="theme-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+          <svg id="themeIconMoon" class="theme-icon hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="app-main">
+      <!-- Human-verification banner (captcha / block), filled by popup.js -->
+      <section id="challengeBanner" class="challenge-banner hidden" role="alert" aria-live="assertive"></section>
+
+      <!-- Search Form: Multi Category & Area Rows (Horizontal Layout) -->
+      <section class="search-section">
+        <div class="search-section-header">
+          <div class="section-title">
+            <span>Category &amp; Area</span>
+            <span id="targetBadge" class="target-count-badge">1 Search</span>
+          </div>
+          <button type="button" id="btnAddPairHeader" class="btn-text-add" title="Add another Category and Area search">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span>Add Pair</span>
+          </button>
+        </div>
+
+        <!-- Dynamic Container for Category & Area Rows -->
+        <div id="searchPairsContainer" class="search-pairs-container">
+          <!-- Initial Row 1 -->
+          <div class="search-pair-row" data-row-id="1">
+            <div class="pair-field col-domain">
+              <label class="field-label">Category / Keyword</label>
+              <div class="input-wrapper">
+                <svg class="field-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" class="input-pair-domain" placeholder="e.g. Garage Doors" value="Garage Doors" autocomplete="off" />
+              </div>
+            </div>
+
+            <div class="pair-field col-area">
+              <label class="field-label">Area / Location</label>
+              <div class="input-wrapper">
+                <svg class="field-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z"></path>
+                  <circle cx="12" cy="9" r="2.5"></circle>
+                </svg>
+                <input type="text" class="input-pair-area" placeholder="e.g. San Jose, CA" value="San Jose, CA" autocomplete="off" />
+              </div>
+            </div>
+
+            <div class="pair-actions">
+              <button type="button" class="btn-row-action btn-row-add" title="Add another Category and Area search">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Preset Pills -->
+        <div class="preset-pills-container">
+          <div class="pills-row">
+            <span class="pills-hint">Categories:</span>
+            <button type="button" class="pill" data-fill-domain="Garage Doors">Garage Doors</button>
+            <button type="button" class="pill" data-fill-domain="Plumbing">Plumbing</button>
+            <button type="button" class="pill" data-fill-domain="Roofing">Roofing</button>
+            <button type="button" class="pill" data-fill-domain="Electricians">Electricians</button>
+          </div>
+          <div class="pills-row">
+            <span class="pills-hint">Areas:</span>
+            <button type="button" class="pill" data-fill-area="San Jose, CA">San Jose, CA</button>
+            <button type="button" class="pill" data-fill-area="Los Angeles, CA">Los Angeles, CA</button>
+            <button type="button" class="pill" data-fill-area="Austin, TX">Austin, TX</button>
+            <button type="button" class="pill" data-fill-area="New York, NY">New York, NY</button>
+          </div>
+        </div>
+
+        <!-- Data Sources -->
+        <div class="sources-row">
+          <span class="sources-hint">Sources:</span>
+          <label class="source-toggle">
+            <input type="checkbox" id="chkSourceYelp" checked>
+            <span>Yelp</span>
+          </label>
+          <label class="source-toggle">
+            <input type="checkbox" id="chkSourceMaps" checked>
+            <span>Google Maps</span>
+          </label>
+          <label class="source-toggle">
+            <input type="checkbox" id="chkSourceWebsites" checked>
+            <span>Websites</span>
+          </label>
+        </div>
+
+        <!-- Yelp session: proxy rotation + New Session -->
+        <div class="yelp-session-card">
+          <div class="yelp-session-head">
+            <div class="yelp-session-info">
+              <span class="yelp-session-label">Yelp Session</span>
+              <span id="yelpSessionStatus" class="yelp-session-status">Direct (your IP)</span>
+            </div>
+            <button type="button" id="btnNewYelpSession" class="btn-text-add" title="New Yelp identity: next proxy + clear Yelp cookies">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+              </svg>
+              <span>New Session</span>
+            </button>
+          </div>
+          <details id="yelpProxyDetails" class="yelp-proxy-details">
+            <summary>Proxies &amp; captcha log</summary>
+            <div id="bridgeStatus" class="bridge-status">Checking proxy bridge…</div>
+            <label for="yelpProxyText">Paste proxies exactly as the provider sends them, one per line. Only Yelp uses them.</label>
+            <textarea id="yelpProxyText" rows="5" spellcheck="false" autocomplete="off" placeholder="host:port:user:pass&#10;http://user:pass@host:port&#10;gate.provider.com:7000:user-session-{session}:pass"></textarea>
+            <span class="yelp-proxy-hint">Weekly change: delete the old lines, paste the new ones, click <b>Save &amp; test</b>. SOCKS5 and HTTP are detected automatically.</span>
+            <div class="yelp-proxy-actions">
+              <button type="button" id="btnSaveProxies" class="btn-secondary">Save &amp; test</button>
+              <button type="button" id="btnTestProxies" class="btn-secondary">Test again</button>
+              <button type="button" id="btnResetProxies" class="btn-secondary">Mark all healthy</button>
+            </div>
+            <div id="yelpProxyList" class="yelp-proxy-list"></div>
+            <div class="challenge-log-head">
+              <span>Captcha log</span>
+              <button type="button" id="btnClearChallengeLog" class="link-btn">Clear</button>
+            </div>
+            <div id="challengeLogList" class="challenge-log-list"></div>
+          </details>
+        </div>
+
+        <div class="website-query-field">
+          <label for="websiteQuery">Website Google Query</label>
+          <div class="input-wrapper">
+            <svg class="field-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="websiteQuery" placeholder="Leave empty to search each Category &amp; Area" value="" autocomplete="off">
+          </div>
+          <span class="website-query-hint">Empty = one Google search per Category &amp; Area pair. Adds “Phone Number” OR “Call us at”.</span>
+        </div>
+
+        <!-- Scraping Settings Bar: Speed / Concurrency, Max Pages, Delay -->
+        <div class="settings-grid">
+          <div class="setting-item">
+            <label for="selectConcurrency">Yelp Tabs</label>
+            <select id="selectConcurrency">
+              <option value="1" selected>1 tab (safest)</option>
+              <option value="2">2 tabs</option>
+              <option value="3">3 tabs (risky)</option>
+            </select>
+          </div>
+          <div class="setting-item">
+            <label for="selectMaxPages">Yelp / Maps Pages</label>
+            <select id="selectMaxPages">
+              <option value="1">1 page</option>
+              <option value="3">3 pages</option>
+              <option value="5">5 pages</option>
+              <option value="10">10 pages</option>
+              <option value="0" selected>All pages</option>
+            </select>
+          </div>
+          <div class="setting-item">
+            <label for="selectWebsitePages">Website Pages</label>
+            <select id="selectWebsitePages">
+              <option value="1">1 page</option>
+              <option value="3" selected>3 pages</option>
+              <option value="5">5 pages</option>
+              <option value="10">10 pages</option>
+              <option value="20">20 pages</option>
+            </select>
+          </div>
+          <div class="setting-item">
+            <label for="selectDelay">Delay</label>
+            <select id="selectDelay">
+              <option value="1.0">1 second</option>
+              <option value="1.5" selected>1.5 seconds</option>
+              <option value="2.5">2.5 seconds</option>
+              <option value="4.0">4 seconds</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Start / Stop Control Buttons -->
+        <div class="control-actions">
+          <button id="btnStart" class="btn btn-start">
+            <span class="btn-icon">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <polygon points="5 3 19 12 5 21 5 3"></polygon>
+              </svg>
+            </span>
+            <span class="btn-label">Start</span>
+          </button>
+
+          <button id="btnStop" class="btn btn-stop" disabled>
+            <span class="btn-icon">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+              </svg>
+            </span>
+            <span class="btn-label">STOP</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Live Stats Counters -->
+      <section class="stats-section">
+        <div class="stat-card">
+          <span class="stat-label">Saved</span>
+          <span id="statLeadsCount" class="stat-value highlight">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Page</span>
+          <span id="statPageCount" class="stat-value">1</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Current</span>
+          <span id="statActiveLead" class="stat-value truncate">-</span>
+        </div>
+      </section>
+
+      <!-- ACTIVE LIVE STREAMING CSV DATA TABLE -->
+      <section class="live-stream-section">
+        <div class="live-stream-header">
+          <div class="live-stream-title">
+            <span>Results</span>
+          </div>
+          <div class="live-stream-actions">
+            <button id="btnCopyLiveTable" class="btn-copy-table" title="Copy entire table to clipboard formatted for Excel/Sheets">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span>Copy Table</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Real-Time Page Progress Message Banner -->
+        <div id="liveStreamBanner" class="live-stream-banner">
+          <span id="liveStreamBannerText">Enter a category and area to begin.</span>
+        </div>
+
+        <!-- One status line per source; they run in parallel -->
+        <div id="sourceStatusList" class="source-status-list hidden"></div>
+
+        <!-- Live Table View -->
+        <div class="live-table-wrapper">
+          <table class="live-table" id="liveTable">
+            <thead>
+              <tr>
+                <th style="width: 25px;">#</th>
+                <th>Company Name</th>
+                <th>Link</th>
+                <th>Service</th>
+                <th>Mobile Number</th>
+                <th>Get Directions</th>
+                <th>Website</th>
+              </tr>
+            </thead>
+            <tbody id="liveTableBody">
+              <tr class="empty-live-row">
+                <td colspan="7">
+                  <div class="empty-live-state">
+                    <span>No businesses yet.</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- GOOGLE MAPS RESULTS (separate table, never mixed with Yelp) -->
+      <section class="live-stream-section maps-section">
+        <div class="live-stream-header">
+          <div class="live-stream-title">
+            <span>Google Maps Results</span>
+            <span id="mapsCountBadge" class="target-count-badge">0</span>
+          </div>
+          <div class="live-stream-actions">
+            <button id="btnCopyMapsTable" class="btn-copy-table" title="Copy Google Maps table for Excel/Sheets">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span>Copy Table</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="live-table-wrapper">
+          <table class="live-table" id="mapsTable">
+            <thead>
+              <tr>
+                <th style="width: 25px;">#</th>
+                <th>Business Name</th>
+                <th>Mobile Number</th>
+                <th>Service</th>
+                <th>Area</th>
+                <th>Link</th>
+                <th>Site</th>
+              </tr>
+            </thead>
+            <tbody id="mapsTableBody">
+              <tr class="empty-live-row">
+                <td colspan="7">
+                  <div class="empty-live-state">
+                    <span>No Google Maps businesses yet.</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="maps-footer-actions">
+          <button id="btnExportMapsCsv" class="btn-secondary" title="Export Google Maps results as CSV">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Export Maps CSV
+          </button>
+          <button id="btnClearMaps" class="btn-secondary btn-danger" title="Clear Google Maps results">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+            Clear Maps
+          </button>
+        </div>
+      </section>
+
+      <!-- GOOGLE SEARCH WEBSITE RESULTS -->
+      <section class="live-stream-section website-section">
+        <div class="live-stream-header">
+          <div class="live-stream-title">
+            <span>Website Results</span>
+            <span id="websiteCountBadge" class="target-count-badge">0</span>
+          </div>
+          <div class="live-stream-actions">
+            <button id="btnCopyWebsiteTable" class="btn-copy-table" title="Copy Website results for Excel/Sheets">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span>Copy Table</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="live-table-wrapper">
+          <table class="live-table" id="websiteTable">
+            <thead>
+              <tr>
+                <th style="width: 25px;">#</th>
+                <th>Site Name</th>
+                <th>Meta Title</th>
+                <th>Phone Number</th>
+                <th>URL</th>
+              </tr>
+            </thead>
+            <tbody id="websiteTableBody">
+              <tr class="empty-live-row">
+                <td colspan="5">
+                  <div class="empty-live-state"><span>No Website results yet.</span></div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="maps-footer-actions">
+          <button id="btnExportWebsiteCsv" class="btn-secondary" title="Export Website results as CSV">Export Website CSV</button>
+          <button id="btnClearWebsites" class="btn-secondary btn-danger" title="Clear Website results">Clear Websites</button>
+        </div>
+      </section>
+
+      <!-- Quick Export & Lead Actions -->
+      <section class="footer-actions">
+        <button id="btnExportCsv" class="btn-secondary" title="Export as CSV for Excel/Sheets">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          Export CSV
+        </button>
+        
+        <button id="btnClearData" class="btn-secondary btn-danger" title="Clear all scraped data">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+          Clear Data
+        </button>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast"></div>
+
+  <script src="license_ui.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

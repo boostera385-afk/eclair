@@ -1,0 +1,10 @@
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Eclair's">
+  <rect x="16" y="16" width="480" height="480" rx="118" fill="#141b2e"/>
+  <g fill="#ffffff">
+    <rect x="160" y="150" width="46" height="212" rx="23"/>
+    <rect x="160" y="150" width="208" height="46" rx="23"/>
+    <rect x="160" y="256" width="160" height="42" rx="21"/>
+    <rect x="160" y="316" width="208" height="46" rx="23"/>
+  </g>
+  <circle cx="356" cy="277" r="23" fill="#6366f1"/>
+</svg>

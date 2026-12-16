@@ -259,6 +259,32 @@ async function tabsCall(fn) {
   }
 }
 
+function isMissingTabError(error) {
+  return /no tab with id|invalid tab id|closed tab|tab (?:was |has been )?closed/i.test(String(error?.message || error));
+}
+
+// Recover the current page without changing proxy identity when a Yelp tab was
+// closed. A missing tab is not evidence of a bad proxy or a solved challenge.
+async function navigateYelpTab(url, tabId = null) {
+  if (appState.status !== 'running' || sourceHalted.yelp) return null;
+  let tab;
+  try {
+    tab = tabId !== null
+      ? await tabsCall(() => chrome.tabs.update(tabId, { url }))
+      : await tabsCall(() => chrome.tabs.create({ url, active: false }));
+  } catch (error) {
+    if (!isMissingTabError(error) || tabId === null) throw error;
+    if (appState.status !== 'running' || sourceHalted.yelp) return null;
+    addLog('Yelp tab was closed. Reopening the same page without switching proxies.', 'warn');
+    tab = await tabsCall(() => chrome.tabs.create({ url, active: false }));
+  }
+  if (appState.status !== 'running' || sourceHalted.yelp) {
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    return null;
+  }
+  return tab;
+}
+
 function waitForTabLoad(tabId, timeoutMs = 18000) {
   return new Promise((resolve) => {
     const startTime = Date.now();
@@ -283,25 +309,17 @@ function waitForTabLoad(tabId, timeoutMs = 18000) {
 }
 
 async function cleanupAllTabs() {
-  if (appState.searchTabId) {
-    await chrome.tabs.remove(appState.searchTabId).catch(() => {});
-    appState.searchTabId = null;
-  }
-  if (appState.mapsSearchTabId) {
-    await chrome.tabs.remove(appState.mapsSearchTabId).catch(() => {});
-    appState.mapsSearchTabId = null;
-  }
-  if (appState.websiteSearchTabId) {
-    await chrome.tabs.remove(appState.websiteSearchTabId).catch(() => {});
-    appState.websiteSearchTabId = null;
-  }
-  if (appState.activeDetailTabIds && appState.activeDetailTabIds.size > 0) {
-    const tabIds = Array.from(appState.activeDetailTabIds);
-    for (const tid of tabIds) {
-      await chrome.tabs.remove(tid).catch(() => {});
-    }
-    appState.activeDetailTabIds.clear();
-  }
+  // Detach ownership before awaiting Chrome; delayed cleanup must not clear
+  // references to tabs created later.
+  const tabIds = new Set([
+    appState.searchTabId, appState.mapsSearchTabId, appState.websiteSearchTabId,
+    ...appState.activeDetailTabIds
+  ].filter(id => id !== null && id !== undefined));
+  appState.searchTabId = null;
+  appState.mapsSearchTabId = null;
+  appState.websiteSearchTabId = null;
+  appState.activeDetailTabIds.clear();
+  await Promise.all([...tabIds].map(id => chrome.tabs.remove(id).catch(() => {})));
 }
 
 const US_STATE_CODES = new Set([
@@ -657,9 +675,24 @@ async function saveStreamedMapsBusiness(stream, biz) {
 }
 
 // Main Scraping Controller with Multi-Search Queue and Concurrency
+let activeScrape = null;
+
 async function startScraping(userConfig) {
   if (appState.status === 'running') return;
+  // Stop changes the visible status immediately, but old async phases still
+  // need to unwind. Never let their finally blocks close a new run's tabs.
+  if (activeScrape) await activeScrape;
+  if (appState.status === 'running') return;
+  const run = runScraping(userConfig);
+  activeScrape = run;
+  try {
+    await run;
+  } finally {
+    if (activeScrape === run) activeScrape = null;
+  }
+}
 
+async function runScraping(userConfig) {
   appState.status = 'running';
   startKeepAlive();
   appState.config = { ...appState.config, ...userConfig };
@@ -694,6 +727,8 @@ async function startScraping(userConfig) {
     pageStatusMessage: `Starting ${searchPairs.length} search${searchPairs.length === 1 ? '' : 'es'} with ${concurrency} tabs.`
   };
 
+  const buildVersion = chrome.runtime.getManifest?.().version;
+  if (buildVersion) addLog(`Eclair ${buildVersion}: starting a new run. Yelp and its verification provider share the selected proxy; Google stays direct.`, 'info');
   addLog(appState.progress.pageStatusMessage, 'info');
   await saveState();
 
@@ -712,9 +747,13 @@ async function startScraping(userConfig) {
     // Open dedicated Yelp navigator tab (blank: the loop loads page 1 once the
     // Yelp session/proxy is ready, so Yelp never sees a request on the old IP).
     if (runYelp) {
-      await startYelpSessions();
-      const searchTab = await chrome.tabs.create({ url: 'about:blank', active: false });
-      appState.searchTabId = searchTab.id;
+      const ready = await startYelpSessions();
+      if (ready) {
+        const searchTab = await chrome.tabs.create({ url: 'about:blank', active: false });
+        appState.searchTabId = searchTab.id;
+      } else {
+        sourceHalted.yelp = true;
+      }
     }
 
     // Open dedicated Maps navigator tab (separate so both can scroll simultaneously)
@@ -818,8 +857,11 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
       let listingsResult = null;
       for (let attempt = 0; attempt < 4; attempt++) {
         if (!(await yelpGate())) break;
-        await tabsCall(() => chrome.tabs.update(appState.searchTabId, { url: searchUrl }));
-        await waitForTabLoad(appState.searchTabId);
+        const searchTab = await navigateYelpTab(searchUrl, appState.searchTabId);
+        if (!searchTab) break;
+        appState.searchTabId = searchTab.id;
+        const loaded = await waitForTabLoad(searchTab.id);
+        if (!loaded) continue;
         await sleep(randInt(1500, 3000));
         if (appState.status !== 'running') break;
 
@@ -827,10 +869,17 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
           search: `${domain} – ${area}`,
           where: `search page ${page}`
         });
-        if (guard === 'retry') continue;
+        if (guard === 'retry' || guard === 'tab_closed') continue;
         if (guard === 'stop') break;
 
         await humanizePage(appState.searchTabId, true);
+        // Yelp may replace a normal page with a block after its scripts load.
+        const afterRead = await guardChallenge('yelp', appState.searchTabId, {
+          search: `${domain} – ${area}`,
+          where: `search page ${page}`
+        });
+        if (afterRead === 'retry' || afterRead === 'tab_closed') continue;
+        if (afterRead === 'stop') break;
 
         try {
           await chrome.scripting.executeScript({
@@ -840,6 +889,7 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
           listingsResult = await chrome.tabs.sendMessage(appState.searchTabId, { action: 'GET_SEARCH_LISTINGS' });
         } catch (err) {
           addLog(`Could not read search page: ${err.message}`, 'warn');
+          if (isMissingTabError(err)) continue;
         }
         break;
       }
@@ -885,6 +935,8 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
 async function processListingsConcurrently(listings, page, taskHeader, domain, area, concurrency, userConfig) {
   let nextListingIndex = 0;
   const inFlightUrls = new Set();
+  // "1 tab" means one Yelp tab total: reuse the search tab for each listing.
+  const reuseSearchTab = concurrency === 1 && appState.searchTabId !== null;
 
   async function worker(workerId) {
     while (appState.status === 'running' && !sourceHalted.yelp && nextListingIndex < listings.length && await hasValidLicense()) {
@@ -913,12 +965,14 @@ async function processListingsConcurrently(listings, page, taskHeader, domain, a
       try {
         if (!(await yelpGate())) break;
         setSourceStatus('yelp', 'running', `${domain} – ${area} · page ${page} · ${idx + 1}/${listings.length} ${item.name || ''}`.trim());
-        detailTab = await tabsCall(() => chrome.tabs.create({ url: item.url, active: false }));
-        appState.activeDetailTabIds.add(detailTab.id);
-        appState.progress.pageStatusMessage = `${taskHeader} — Page ${page}: ${appState.activeDetailTabIds.size} tabs active.`;
+        detailTab = await navigateYelpTab(item.url, reuseSearchTab ? appState.searchTabId : null);
+        if (!detailTab) break;
+        if (reuseSearchTab) appState.searchTabId = detailTab.id;
+        else appState.activeDetailTabIds.add(detailTab.id);
+        appState.progress.pageStatusMessage = `${taskHeader} — Page ${page}: ${reuseSearchTab ? 1 : appState.activeDetailTabIds.size} tabs active.`;
         await saveState();
 
-        await waitForTabLoad(detailTab.id, 16000);
+        let loaded = await waitForTabLoad(detailTab.id, 16000);
         await sleep(randInt(1200, 2500)); // Allow JS hydration
 
         if (appState.status !== 'running') break;
@@ -928,21 +982,31 @@ async function processListingsConcurrently(listings, page, taskHeader, domain, a
           search: `${domain} – ${area}`,
           where: `page ${page} · listing ${idx + 1}/${listings.length} · ${item.name || 'business'}`
         };
-        let guard = await guardChallenge('yelp', detailTab.id, challengeContext);
-        for (let retry = 0; guard === 'retry' && retry < 3; retry++) {
+        const checkDetailPage = async () => {
+          const initial = await guardChallenge('yelp', detailTab.id, challengeContext);
+          if (initial !== 'ok') return initial;
+          await humanizePage(detailTab.id);
+          return guardChallenge('yelp', detailTab.id, challengeContext);
+        };
+        let guard = loaded ? await checkDetailPage() : 'tab_closed';
+        for (let retry = 0; (guard === 'retry' || guard === 'tab_closed') && retry < 3; retry++) {
           if (!(await yelpGate())) { guard = 'stop'; break; }
-          await tabsCall(() => chrome.tabs.update(detailTab.id, { url: item.url }));
-          await waitForTabLoad(detailTab.id, 16000);
+          const previousTabId = detailTab.id;
+          detailTab = await navigateYelpTab(item.url, previousTabId);
+          appState.activeDetailTabIds.delete(previousTabId);
+          if (!detailTab) { guard = 'stop'; break; }
+          if (reuseSearchTab) appState.searchTabId = detailTab.id;
+          else appState.activeDetailTabIds.add(detailTab.id);
+          loaded = await waitForTabLoad(detailTab.id, 16000);
+          if (!loaded) { guard = 'tab_closed'; continue; }
           await sleep(randInt(1200, 2500));
-          guard = await guardChallenge('yelp', detailTab.id, challengeContext);
+          guard = await checkDetailPage();
         }
         if (guard === 'stop' || sourceHalted.yelp || appState.status !== 'running') break;
-        if (guard === 'retry') {
-          addLog(`Skipped ${item.name}: Yelp kept challenging this listing.`, 'warn');
+        if (guard === 'retry' || guard === 'tab_closed') {
+          addLog(`Skipped ${item.name}: ${guard === 'tab_closed' ? 'the Yelp tab kept closing' : 'Yelp kept challenging this listing'}.`, 'warn');
           continue;
         }
-
-        await humanizePage(detailTab.id);
 
         // Inject content_detail.js
         await chrome.scripting.executeScript({
@@ -1001,7 +1065,7 @@ async function processListingsConcurrently(listings, page, taskHeader, domain, a
         addLog(`Could not check ${item.name} (tab ${workerId + 1}): ${tabErr.message}`, 'warn');
       } finally {
         if (itemKey) inFlightUrls.delete(itemKey);
-        if (detailTab && detailTab.id) {
+        if (!reuseSearchTab && detailTab && detailTab.id) {
           appState.activeDetailTabIds.delete(detailTab.id);
           await chrome.tabs.remove(detailTab.id).catch(() => {});
         }

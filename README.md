@@ -7,7 +7,7 @@
 **by [Pastry Marketing](https://github.com/boostera385-afk)**
 
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
-[![Version](https://img.shields.io/badge/version-1.3.1-2ea043)](manifest.json)
+[![Version](https://img.shields.io/badge/version-1.3.3-2ea043)](manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Chrome](https://img.shields.io/badge/Chrome-Side%20Panel-4285F4?logo=googlechrome&logoColor=white)](#requirements)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](proxy-bridge/)
@@ -158,7 +158,9 @@ The fast path (full walkthrough in **[SETUP.md](SETUP.md)**):
 
 ### 🟥 Yelp
 - Uses the repeatable **Category + Area** rows.
-- One Yelp tab runs at a time by default (2–3 available but blocked more often).
+- One Yelp tab is used by default: the search and business details reuse the
+  same tab. The 2–3 worker options use separate detail tabs and may be blocked
+  more often.
 - Human-like pacing: **4–9 s** between listings, **8–15 s** between pages, and a
   **1–2 minute** cooldown every **25–40 listings**.
 - Continues through all available pages unless you set a page limit.
@@ -233,11 +235,11 @@ The dashboard also supports **copy table** and exports only the **active view**
 Chrome cannot reliably log in to proxies on its own (SOCKS5 with a password is
 not supported at all). The **Eclair Proxy Bridge** solves this: it runs locally on
 your PC and turns every proxy — SOCKS5 or HTTP, with or without a password — into
-a plain **local HTTP proxy** that Eclair uses **for Yelp only**.
+a plain **local HTTP proxy** that Eclair uses for **Yelp and its verification service**.
 
 ```
-Eclair (Yelp only) → http://127.0.0.1:8081 → proxy #1 → Yelp
-Eclair (Yelp only) → http://127.0.0.1:8082 → proxy #2 → Yelp
+Eclair (Yelp + verification) → http://127.0.0.1:8081 → proxy #1
+Eclair (Yelp + verification) → http://127.0.0.1:8082 → proxy #2
 ...
 ```
 
@@ -246,8 +248,13 @@ Eclair (Yelp only) → http://127.0.0.1:8082 → proxy #2 → Yelp
 - Listens on **`127.0.0.1` only**; other machines on the network cannot use it.
 - The admin API **refuses requests from web pages** (only Eclair/local tools).
 - **DNS is resolved by the remote proxy**; passwords are never written to the log.
-- Only `yelp.com`, `yelp.ca` and `yelpcdn.com` go through proxies — **Google and
-  normal browsing stay direct**, and the proxy is removed when a run ends.
+- `yelp.com`, `yelp.ca`, `yelpcdn.com` and their DataDome verification hosts
+  (`captcha-delivery.com`, `datadome.co`) share the selected proxy. This avoids
+  sending Yelp via one IP and its human verification via another.
+  **Google remains direct**, and the proxy is removed when a run ends.
+- Chrome's PAC routing is host-based: DataDome requests from other open sites
+  also use this proxy while it is active. Use a dedicated Chrome profile for
+  Eclair; other hosts are not proxied.
 
 **Bridge commands**
 
@@ -282,6 +289,26 @@ skipped when a run starts. Blocked proxies rest for **45 minutes**.
 
 Every Yelp, Google Maps and Google Search page is checked after it loads.
 
+- **Embedded hard blocks are distinguished from puzzles.** The detector checks
+  visible DataDome frame URL markers, including `t=bv` and `/blocked/`, without
+  reading or modifying the cross-origin puzzle. A block is not presented as a
+  CAPTCHA a human can solve. No automated CAPTCHA solving is included.
+  DataDome documents its [cross-origin response iframe model](https://docs.datadome.co/docs/response-page-custom-javascript)
+  and [verification hosts](https://docs.datadome.co/docs/javascript-tag).
+- **One-tab mode reuses the same Yelp tab** for search results and business
+  details. A normal business page with hidden/background CAPTCHA widgets is not
+  treated as an unsolved challenge.
+- **Closed Yelp tabs are recovered** on the same URL with bounded retries.
+  Closing a verification tab is logged as `tab_closed`, not as a skipped
+  CAPTCHA or a proxy failure. Stop/start waits for the previous run to finish
+  cleanup before creating the next run's tabs.
+- **Proxy test passed does not mean Yelp access is allowed.** The bridge tests
+  connectivity and reports the exit IP; Yelp can still reject that connection,
+  even seconds after a human solves a CAPTCHA. Repeated tests or **Mark all
+  healthy** do not remove a Yelp-side block.
+- **Solved pages are not reloaded.** Eclair reads the page the human unlocked.
+  Yelp pages are checked again after the reading delay, and verification checks
+  that turn into hard blocks are recorded as blocks rather than as solved.
 - **Captcha (Yelp or Google)** — only that source pauses. Eclair opens the tab,
   shows a desktop notification with the search/page/session/lead count, puts a
   `!` on the toolbar icon and shows a banner in the side panel. Solve it in the

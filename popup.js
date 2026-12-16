@@ -439,7 +439,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   function renderYelpSession(view) {
     if (!yelpSessionStatus) return;
     let status;
-    if (view.halted) status = '🔴 Yelp stopped: blocked. Add proxies or wait.';
+    if (view.halted) status = '🔴 Yelp paused for this run. Check the captcha log and proxy rest timers.';
     else if (view.rotating) status = '↻ Switching session…';
     else if (view.total === 0) status = `⚪ ${view.currentLabel} · no proxies`;
     else status = `${view.healthy > 0 ? '🟢' : '🔴'} ${view.currentLabel} · ${view.healthy}/${view.total} healthy`;

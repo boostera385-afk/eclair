@@ -182,7 +182,8 @@
           <details id="yelpProxyDetails" class="yelp-proxy-details">
             <summary>Proxies &amp; captcha log</summary>
             <div id="bridgeStatus" class="bridge-status">Checking proxy bridge…</div>
-            <label for="yelpProxyText">Paste proxies exactly as the provider sends them, one per line. Only Yelp uses them.</label>
+            <span class="yelp-proxy-hint">Proxy tests check connectivity, not Yelp access. Yelp can still block a working proxy after a CAPTCHA.</span>
+            <label for="yelpProxyText">Paste proxies exactly as the provider sends them, one per line. Yelp and its verification service share the proxy; Google stays direct.</label>
             <textarea id="yelpProxyText" rows="5" spellcheck="false" autocomplete="off" placeholder="host:port:user:pass&#10;http://user:pass@host:port&#10;gate.provider.com:7000:user-session-{session}:pass"></textarea>
             <span class="yelp-proxy-hint">Weekly change: delete the old lines, paste the new ones, click <b>Save &amp; test</b>. SOCKS5 and HTTP are detected automatically.</span>
             <div class="yelp-proxy-actions">

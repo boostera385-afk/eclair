@@ -92,6 +92,7 @@ test('Eclair uses an icon-toggled persistent side panel', () => {
   assert.equal(manifest.action.default_popup, undefined);
   assert.equal(manifest.side_panel.default_path, 'popup.html');
   assert.ok(manifest.permissions.includes('sidePanel'));
+  assert.ok(manifest.host_permissions.includes('https://*.captcha-delivery.com/*'));
   assert.equal(getPanelBehavior().openPanelOnActionClick, true);
 });
 
@@ -256,7 +257,70 @@ test('challenge classifier recognises Yelp blocks, Yelp captchas and Google sorr
   assert.equal(results[5].type, 'ok');
 });
 
-test('proxy list parsing accepts common formats and the PAC script routes only Yelp', () => {
+test('Yelp ignores hidden captcha widgets and ordinary pages with leftover widgets', () => {
+  const { context } = loadWorker(() => 'N/A');
+  let businessPage = true;
+  const widget = {
+    hidden: false,
+    getAttribute: () => null,
+    getClientRects: () => [{ width: 300, height: 80 }],
+    style: { display: 'none', visibility: 'visible', opacity: '1' }
+  };
+  context.window = { getComputedStyle: element => element.style };
+  context.location = { href: 'https://www.yelp.com/biz/acme', hostname: 'www.yelp.com' };
+  context.document = {
+    body: { innerText: 'Acme Garage Doors, phone (415) 555-0155' },
+    title: 'Acme Garage Doors',
+    querySelectorAll: () => [widget],
+    querySelector: selector => businessPage &&
+      (selector === 'h1' || selector === 'a[href^="tel:"], a[href*="/biz/"]') ? {} : null
+  };
+  assert.equal(vm.runInContext('collectChallengeSignals().captchaWidget', context), false);
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'ok');
+  widget.style.display = 'block';
+  widget.getClientRects = () => [{ width: 0, height: 0 }];
+  assert.equal(vm.runInContext('collectChallengeSignals().captchaWidget', context), false);
+  widget.getClientRects = () => [{ width: 300, height: 80 }];
+  assert.equal(vm.runInContext('collectChallengeSignals().captchaWidget', context), true);
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'ok');
+  businessPage = false;
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'captcha');
+  context.document.body.innerText = YELP_BLOCK_TEXT;
+  businessPage = true;
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'hard_block');
+});
+
+test('one-tab Yelp mode reads search and business details in the same tab and saves the data', async () => {
+  const { context, send, urls, getPeak } = loadWorker(() => '(415) 555-0155');
+  await send({ action: 'GET_STATE' });
+  const originalMessage = context.chrome.tabs.sendMessage;
+  let extracted = 0;
+  context.chrome.tabs.sendMessage = async (id, request) => {
+    if (request.action === 'GET_SEARCH_LISTINGS') {
+      return { data: { listings: [{ name: 'Acme', url: 'https://www.yelp.com/biz/acme' }] } };
+    }
+    if (request.action === 'EXTRACT_DETAIL') {
+      extracted++;
+      assert.equal(id, vm.runInContext('appState.searchTabId', context));
+      assert.equal(urls.size, 1);
+    }
+    return originalMessage(id, request);
+  };
+  vm.runInContext('appState.status = "idle"', context);
+  await vm.runInContext(`startScraping({
+    searchPairs: [{ domain: 'Plumbing', area: 'Austin, TX' }],
+    concurrency: 1, maxPages: 1, skipDuplicates: true,
+    scrapeYelp: true, scrapeMaps: false, scrapeWebsites: false
+  })`, context);
+  assert.equal(extracted, 1);
+  assert.equal(getPeak(), 1, 'no second Yelp tab is opened');
+  assert.equal(vm.runInContext('appState.leads.length', context), 1);
+  assert.equal(vm.runInContext('appState.leads[0].name', context), 'Acme');
+  assert.equal(vm.runInContext('appState.leads[0].phone', context), '(415) 555-0155');
+  assert.equal(urls.size, 0);
+});
+
+test('proxy list parsing accepts common formats and Yelp verification uses the same proxy', () => {
   const { context } = loadWorker(() => 'N/A');
   context.text = [
     '# comment',
@@ -282,8 +346,44 @@ test('proxy list parsing accepts common formats and the PAC script routes only Y
   assert.equal(FindProxyForURL('https://www.yelp.com/biz/x', 'www.yelp.com'), 'PROXY 1.2.3.4:8000');
   assert.equal(FindProxyForURL('https://yelp.ca/', 'yelp.ca'), 'PROXY 1.2.3.4:8000');
   assert.equal(FindProxyForURL('https://s3-media0.fl.yelpcdn.com/x.jpg', 's3-media0.fl.yelpcdn.com'), 'PROXY 1.2.3.4:8000');
+  for (const host of ['geo.captcha-delivery.com', 'ct.captcha-delivery.com', 'js.datadome.co', 'api-js.datadome.co']) {
+    assert.equal(FindProxyForURL(`https://${host}/`, host), 'PROXY 1.2.3.4:8000');
+  }
   assert.equal(FindProxyForURL('https://www.google.com/maps', 'www.google.com'), 'DIRECT');
+  assert.equal(FindProxyForURL('https://www.google.com/recaptcha/', 'www.google.com'), 'DIRECT');
   assert.equal(FindProxyForURL('https://notyelp.com/', 'notyelp.com'), 'DIRECT');
+  assert.equal(FindProxyForURL('https://notdatadome.co/', 'notdatadome.co'), 'DIRECT');
+  assert.equal(FindProxyForURL('https://captcha-delivery.com.example.org/', 'captcha-delivery.com.example.org'), 'DIRECT');
+});
+
+test('a DataDome iframe hard block is detected even when the outer Yelp page contains no block text', () => {
+  const { context } = loadWorker(() => 'N/A');
+  const frame = {
+    src: 'https://geo.captcha-delivery.com/captcha/?t=bv&cid=test-private-token',
+    hidden: false,
+    getAttribute: () => null,
+    getClientRects: () => [{ width: 800, height: 600 }]
+  };
+  context.window = { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) };
+  context.location = { href: 'https://www.yelp.com/biz/acme', hostname: 'www.yelp.com' };
+  context.document = {
+    body: { innerText: '' },
+    title: 'Yelp',
+    querySelectorAll: () => [frame],
+    querySelector: () => null
+  };
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'hard_block');
+  assert.equal(vm.runInContext('JSON.stringify(collectChallengeSignals()).includes("test-private-token")', context), false,
+    'challenge tokens are not included in diagnostics');
+  frame.src = 'https://geo.captcha-delivery.com/captcha/?t=fe';
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'captcha');
+  frame.src = 'https://geo.captcha-delivery.com/blocked/';
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'hard_block');
+  frame.src = 'https://captcha-delivery.com.example.org/captcha/?t=bv';
+  assert.notEqual(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'hard_block');
+  frame.src = '';
+  context.location = { href: 'https://geo.captcha-delivery.com/captcha/?t=bv', hostname: 'geo.captcha-delivery.com' };
+  assert.equal(vm.runInContext('classifyChallenge(collectChallengeSignals()).type', context), 'hard_block');
 });
 
 test('a Yelp hard block rotates to the next proxy, clears Yelp data and retries the listing', async () => {
@@ -321,6 +421,7 @@ test('a Yelp hard block rotates to the next proxy, clears Yelp data and retries 
 
 test('a Yelp captcha waits for a human, notifies with details, then resumes the same listing', async () => {
   const log = [];
+  const reloads = [];
   let captchaChecks = 2;
   const { context, send } = loadWorker(() => '(415) 555-0155', 'test-key', {
     chrome: antiBlockChrome(log),
@@ -333,6 +434,11 @@ test('a Yelp captcha waits for a human, notifies with details, then resumes the 
       return undefined;
     }
   });
+  const updateTab = context.chrome.tabs.update;
+  context.chrome.tabs.update = async (id, options) => {
+    if (options.url) reloads.push(options.url);
+    return updateTab(id, options);
+  };
   await vm.runInContext('startYelpSessions()', context);
   context.listings = [{ name: 'Acme', url: 'https://www.yelp.com/biz/acme' }];
   vm.runInContext('sleep = () => new Promise(resolve => setTimeout(resolve, 0))', context);
@@ -352,12 +458,239 @@ test('a Yelp captcha waits for a human, notifies with details, then resumes the 
   assert.ok(log.some(([kind, text]) => kind === 'badge' && text === '!'));
 
   await run;
+  assert.deepEqual(reloads, [], 'extract the solved listing without navigating back to it');
   assert.equal(vm.runInContext('appState.leads.length', context), 1);
   assert.equal(vm.runInContext('challengeState.yelp', context), null);
   assert.equal(vm.runInContext('challengeLog.at(-1).outcome', context), 'solved');
   assert.ok(log.some(([kind, text]) => kind === 'badge' && text === ''));
   const state = await send({ action: 'GET_STATE' });
   assert.equal(state.state.challenges.length, 0);
+});
+
+test('a solved Yelp search captcha is read without reloading the search page', async () => {
+  let checks = 0;
+  const navigations = [];
+  const { context } = loadWorker(() => 'N/A', 'test-key', {
+    executeScript(options, urls) {
+      if (options.func?.name === 'collectChallengeSignals') {
+        checks++;
+        return [{ result: signals(urls.get(options.target.tabId),
+          checks === 1 ? 'Please verify you are human' : 'Business search results') }];
+      }
+    }
+  });
+  await vm.runInContext('licenseReady', context);
+  const updateTab = context.chrome.tabs.update;
+  context.chrome.tabs.update = async (id, options) => {
+    if (options.url) navigations.push(options.url);
+    return updateTab(id, options);
+  };
+  context.chrome.tabs.sendMessage = async () => ({ data: { listings: [] } });
+  vm.runInContext('appState.searchTabId = 99', context);
+  await vm.runInContext(`scrapeYelpAllPairs(
+    [{ domain: 'Plumbing', area: 'Austin, TX' }], 1, { maxPages: 1 })`, context);
+  assert.equal(navigations.length, 1, 'only the initial search navigation is needed');
+  assert.equal(vm.runInContext('challengeLog.at(-1).outcome', context), 'solved');
+});
+
+test('Yelp recreates a missing search tab and retries the same URL', async () => {
+  const { context, send, urls } = loadWorker(() => 'N/A');
+  await send({ action: 'GET_STATE' });
+  const update = context.chrome.tabs.update;
+  const targets = [];
+  let closed = false;
+  context.chrome.tabs.update = async (id, options) => {
+    targets.push(options.url);
+    if (!closed) {
+      closed = true;
+      await context.chrome.tabs.remove(id);
+      throw new Error(`No tab with id: ${id}.`);
+    }
+    return update(id, options);
+  };
+  context.chrome.tabs.sendMessage = async () => ({ data: { listings: [] } });
+  vm.runInContext('appState.status = "idle"', context);
+  await vm.runInContext(`startScraping({
+    searchPairs: [{ domain: 'Plumbing', area: 'Austin, TX' }],
+    scrapeYelp: true, scrapeMaps: false, scrapeWebsites: false, maxPages: 1
+  })`, context);
+  assert.equal(vm.runInContext('sourceStatus.yelp.state', context), 'done');
+  assert.ok(vm.runInContext('appState.logs.some(l => /reopen/i.test(l.text))', context));
+  assert.ok(targets.every(url => url === targets[0]), 'never advances to another search');
+  assert.equal(urls.size, 0, 'the replacement tab is cleaned up');
+});
+
+test('closing a Yelp captcha tab is not a proxy failure or a skipped captcha', async () => {
+  const log = [];
+  let checks = 0;
+  const { context, send } = loadWorker(() => 'N/A', 'test-key', {
+    chrome: antiBlockChrome(log),
+    executeScript(options) {
+      if (options.func?.name === 'collectChallengeSignals') {
+        if (checks++ > 0) throw new Error('No tab with id: 99.');
+        return [{ result: signals('https://www.yelp.com/search', 'Please verify you are human') }];
+      }
+    }
+  });
+  await send({ action: 'SAVE_YELP_PROXIES', text: 'first.example:8000\nsecond.example:8000' });
+  await vm.runInContext('startYelpSessions()', context);
+  assert.equal(await vm.runInContext('guardChallenge("yelp", 99)', context), 'tab_closed');
+  assert.equal(vm.runInContext('yelpSession.current.host', context), 'first.example');
+  assert.equal(vm.runInContext('Object.keys(yelpSession.burned).length', context), 0);
+  assert.equal(vm.runInContext('challengeLog.at(-1).outcome', context), 'tab_closed');
+});
+
+test('Yelp reopens a detail tab closed during a captcha and saves the same listing', async () => {
+  const log = [];
+  let checks = 0;
+  const { context, send, urls } = loadWorker(() => '(415) 555-0155', 'test-key', {
+    chrome: antiBlockChrome(log),
+    executeScript(options, urls) {
+      if (options.func?.name === 'collectChallengeSignals') {
+        checks++;
+        if (checks === 2) {
+          context.chrome.tabs.remove(options.target.tabId);
+          throw new Error(`No tab with id: ${options.target.tabId}.`);
+        }
+        return [{ result: signals(urls.get(options.target.tabId),
+          checks === 1 ? 'Please verify you are human' : 'Acme') }];
+      }
+    }
+  });
+  await send({ action: 'SAVE_YELP_PROXIES', text: 'first.example:8000\nsecond.example:8000' });
+  await vm.runInContext('startYelpSessions()', context);
+  // Unlike the basic mock, Chrome refuses to update a tab after it was closed.
+  const update = context.chrome.tabs.update;
+  context.chrome.tabs.update = (id, options) => {
+    if (!urls.has(id)) return Promise.reject(new Error(`No tab with id: ${id}.`));
+    return update(id, options);
+  };
+  context.listings = [{ name: 'Acme', url: 'https://www.yelp.com/biz/acme' }];
+  await vm.runInContext(`processListingsConcurrently(listings, 1, "Test", "Plumbing", "Austin, TX", 1,
+    { skipDuplicates: true, delaySeconds: 1 })`, context);
+  assert.equal(vm.runInContext('appState.leads.length', context), 1);
+  assert.equal(vm.runInContext('yelpSession.current.host', context), 'first.example');
+  assert.equal(vm.runInContext('Object.keys(yelpSession.burned).length', context), 0);
+});
+
+test('a new run waits for stopped-run cleanup before creating its tabs', async () => {
+  const { context, send } = loadWorker(() => 'N/A');
+  await send({ action: 'GET_STATE' });
+  let releaseOld;
+  let signalOld;
+  let signalNew;
+  const oldStarted = new Promise(resolve => { signalOld = resolve; });
+  const newStarted = new Promise(resolve => { signalNew = resolve; });
+  const release = new Promise(resolve => { releaseOld = resolve; });
+  let phases = 0;
+  context.testPhase = async () => {
+    if (++phases === 1) { signalOld(); await release; }
+    else signalNew();
+  };
+  vm.runInContext('appState.status = "idle"; scrapeYelpAllPairs = testPhase;', context);
+  const config = { searchPairs: [{ domain: 'Plumbing', area: 'Austin, TX' }],
+    scrapeYelp: true, scrapeMaps: false, scrapeWebsites: false };
+  context.testConfig = config;
+  const first = vm.runInContext('startScraping(testConfig)', context);
+  await oldStarted;
+  vm.runInContext('stopScraping()', context);
+  const second = vm.runInContext('startScraping(testConfig)', context);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(phases, 1, 'the second run must not start while the old phase is unwinding');
+  } finally {
+    releaseOld();
+    await Promise.all([first, second, newStarted]);
+  }
+  assert.equal(phases, 2);
+});
+
+test('a Yelp captcha that turns into a hard block is recorded as blocked, not solved', async () => {
+  const log = [];
+  const pages = ['Please verify you are human', 'Acme', YELP_BLOCK_TEXT, 'Acme', 'Acme'];
+  const { context, send } = loadWorker(() => 'N/A', 'test-key', {
+    chrome: antiBlockChrome(log),
+    executeScript(options) {
+      if (options.func?.name === 'collectChallengeSignals') {
+        return [{ result: signals('https://www.yelp.com/biz/acme', pages.shift() || 'Acme') }];
+      }
+    }
+  });
+  await send({ action: 'SAVE_YELP_PROXIES', text: 'first.example:8000\nsecond.example:8000' });
+  await vm.runInContext('startYelpSessions()', context);
+  assert.equal(await vm.runInContext('guardChallenge("yelp", 99)', context), 'retry');
+  assert.equal(vm.runInContext('yelpSession.current.host', context), 'second.example');
+  assert.equal(vm.runInContext('challengeLog.at(-1).type', context), 'hard_block');
+  assert.equal(vm.runInContext('challengeLog.at(-1).outcome', context), 'blocked');
+  assert.equal(vm.runInContext('Object.values(yelpSession.stats)[0].blocks', context), 1);
+});
+
+test('Yelp checks for a late block before extracting a listing', async () => {
+  const log = [];
+  const pages = ['Acme', YELP_BLOCK_TEXT];
+  const { context, send } = loadWorker(() => '(415) 555-0155', 'test-key', {
+    chrome: antiBlockChrome(log),
+    executeScript(options, urls) {
+      if (options.func?.name === 'collectChallengeSignals') {
+        return [{ result: signals(urls.get(options.target.tabId), pages.shift() || 'Acme') }];
+      }
+      if (options.files?.includes('content_detail.js')) {
+        assert.equal(vm.runInContext('yelpSession.current.host', context), 'second.example',
+          'the first connection was blocked before extraction');
+      }
+    }
+  });
+  await send({ action: 'SAVE_YELP_PROXIES', text: 'first.example:8000\nsecond.example:8000' });
+  await vm.runInContext('startYelpSessions()', context);
+  context.listings = [{ name: 'Acme', url: 'https://www.yelp.com/biz/acme' }];
+  await vm.runInContext(`processListingsConcurrently(listings, 1, "Test", "Plumbing", "Austin, TX", 1,
+    { skipDuplicates: true, delaySeconds: 1 })`, context);
+  assert.equal(vm.runInContext('appState.leads.length', context), 1);
+  assert.equal(vm.runInContext('yelpSession.current.host', context), 'second.example');
+});
+
+test('resting Yelp proxies halt Yelp at startup without opening a Yelp tab or stopping Maps', async () => {
+  const { context, send, urls } = loadWorker(() => 'N/A');
+  await send({ action: 'SAVE_YELP_PROXIES', text: 'proxy.example:8000' });
+  vm.runInContext(`
+    yelpSession.burned[proxyKey(yelpSession.proxies[0])] = Date.now() + PROXY_BURN_MS;
+    appState.status = 'idle';
+    scrapeGoogleMapsPhase = async () => {};
+  `, context);
+  await vm.runInContext('persistYelpSessionState()', context);
+  const createTab = context.chrome.tabs.create;
+  let created = 0;
+  context.chrome.tabs.create = async options => { created++; return createTab(options); };
+  await vm.runInContext(`startScraping({
+    searchPairs: [{ domain: 'Plumbing', area: 'Austin, TX' }],
+    scrapeYelp: true, scrapeMaps: true, scrapeWebsites: false
+  })`, context);
+  assert.equal(created, 1, 'only Maps gets a navigator tab');
+  assert.equal(vm.runInContext('sourceHalted.yelp', context), true);
+  assert.equal(vm.runInContext('sourceStatus.yelp.state', context), 'error');
+  assert.equal(vm.runInContext('sourceStatus.maps.state', context), 'done');
+  assert.equal(urls.size, 0);
+});
+
+test('Yelp does not use bridge proxies when every connectivity test failed', async () => {
+  const log = [];
+  const { context, send } = loadWorker(() => 'N/A', 'test-key', {
+    chrome: antiBlockChrome(log),
+    globals: {
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({ ok: true, proxies: [
+          { n: 1, listen_port: 8081, host: 'proxy.example', port: 9000,
+            tested: true, ok: false, error: 'proxy rejected the username/password' }
+        ] })
+      })
+    }
+  });
+  await send({ action: 'SAVE_YELP_PROXIES', text: 'proxy.example:9000:user:password' });
+  const ready = await vm.runInContext('startYelpSessions()', context);
+  assert.equal(ready, false);
+  assert.equal(vm.runInContext('sourceHalted.yelp', context), true);
+  assert.equal(log.some(([kind]) => kind === 'proxy.set'), false);
 });
 
 test('Skip on a Google captcha pauses only that source', async () => {
@@ -483,6 +816,16 @@ test('proxies saved through the local bridge become local ports, failed ones are
   assert.equal(vm.runInContext('yelpSession.proxies.length', context), 1);
   assert.equal(vm.runInContext('yelpSession.current.port', context), 8081);
   assert.ok(log.some(([kind, pac]) => kind === 'proxy.set' && pac.includes('PROXY 127.0.0.1:8081')));
+
+  // A stale current selection must not reuse a proxy that failed its test.
+  vm.runInContext('yelpSession.current = bridgeProxiesFrom(yelpSession.bridgeList)[1]', context);
+  await vm.runInContext('startYelpSessions()', context);
+  assert.equal(vm.runInContext('yelpSession.current.port', context), 8081);
+
+  // The UI refresh restores the full bridge list. Rotation still skips failures.
+  await vm.runInContext('refreshBridgeStatus()', context);
+  vm.runInContext('burnProxy(yelpSession.current, "test")', context);
+  assert.equal(vm.runInContext('pickNextProxy()', context), null);
 
   // Bridge down at the next start: own IP + notification, never a dead local port.
   bridgeUp = false;

@@ -58,10 +58,16 @@ It is installed in `%LOCALAPPDATA%\EclairProxyBridge`.
 ## Step 6: First run
 
 1. Enter a **Category** and **Area** (use **+ Add Pair** for more).
-2. Leave **Website Google Query** empty to search each pair automatically.
-3. Keep **Yelp Tabs: 1 tab (safest)**.
-4. Click **Start**.
-5. If a captcha appears, a notification pops up. Solve it in the tab; Eclair
+2. Set **Number of keywords**, add rows, or bulk-paste `keyword | city, state`.
+   Each source finishes one keyword's results before moving to the next.
+3. Leave **Website Google Queries** empty to search each pair automatically,
+   or enter exact custom queries, one per line:
+   `Handyman in Dallas, Tx "Phone"` or `site:example.com email`.
+   Phone/email contacts come from Google snippets; website visits are off by
+   default and must be explicitly enabled for missing phone numbers.
+4. Keep **Yelp Tabs: 1 tab (safest)**.
+5. Click **Start**.
+6. If a captcha appears, a notification pops up. Solve it in the tab; Eclair
    continues by itself.
 
 ---
@@ -79,9 +85,15 @@ No files or code to edit.
 | Button | What it does |
 |---|---|
 | **New Session** | Switches Yelp to the next proxy and clears Yelp cookies |
+| **Reset Yelp Session** | Safely resets Yelp site data/tabs and retries the current page, preserving leads and other sources |
+| **Check Yelp access** | Checks Yelp access separately from proxy connectivity |
 | **Save & test** | Saves the pasted proxies and tests each one |
 | **Test again** | Re-tests the saved proxies (IP, location, errors) |
 | **Mark all healthy** | Clears the 45-minute rest on proxies that were blocked |
+
+Configured proxy failures stop Yelp instead of silently using your direct IP.
+A session reset does **not** change the complete browser fingerprint or
+guarantee an unblock. Use a dedicated Chrome profile for session isolation.
 
 ## Troubleshooting
 

@@ -6,6 +6,7 @@
   <title>Eclair's</title>
   <link rel="stylesheet" href="popup.css">
   <link rel="stylesheet" href="license.css">
+  <link rel="stylesheet" href="queue_ui.css">
 </head>
 <body class="license-locked">
   <section class="license-gate" aria-labelledby="licenseTitle">
@@ -171,13 +172,20 @@
               <span class="yelp-session-label">Yelp Session</span>
               <span id="yelpSessionStatus" class="yelp-session-status">Direct (your IP)</span>
             </div>
-            <button type="button" id="btnNewYelpSession" class="btn-text-add" title="New Yelp identity: next proxy + clear Yelp cookies">
+            <button type="button" id="btnNewYelpSession" class="btn-text-add" title="Next eligible proxy + clear Yelp site data (not a full fingerprint change)">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
                 <polyline points="23 4 23 10 17 10"></polyline>
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
               </svg>
               <span>New Session</span>
             </button>
+          </div>
+          <div class="session-tools">
+            <button type="button" id="btnDeepResetYelp">Reset Yelp Session</button>
+            <button type="button" id="btnCheckYelp">Check Yelp access</button>
+            <button type="button" id="btnYelpDiagnostics">Download diagnostics</button>
+            <span id="yelpAccessResult" class="session-result" role="status">Yelp access not checked.</span>
+            <p>Reset clears only Yelp site data. It does not change Chrome’s full fingerprint or guarantee access. For separate session isolation, use a dedicated Chrome profile.</p>
           </div>
           <details id="yelpProxyDetails" class="yelp-proxy-details">
             <summary>Proxies &amp; captcha log</summary>
@@ -201,15 +209,16 @@
         </div>
 
         <div class="website-query-field">
-          <label for="websiteQuery">Website Google Query</label>
+          <label for="websiteQuery">Website Google Queries — one per line</label>
           <div class="input-wrapper">
             <svg class="field-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"></circle>
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <input type="text" id="websiteQuery" placeholder="Leave empty to search each Category &amp; Area" value="" autocomplete="off">
+            <textarea id="websiteQuery" rows="3" placeholder='Handyman in Dallas, Tx "Phone"&#10;site:example.com email' autocomplete="off"></textarea>
           </div>
-          <span class="website-query-hint">Empty = one Google search per Category &amp; Area pair, like: plumber Austin TX "phone" OR "call". Sites with no number on Google are opened once to find it.</span>
+          <span class="website-query-hint">Empty = each Category &amp; Area, e.g. Handyman in Dallas, Tx "Phone". Custom queries are used exactly as entered. Contacts come from Google titles/snippets.</span>
+          <label class="website-fallback"><input type="checkbox" id="websiteOpenSites"> Also visit business websites when Google shows no phone (optional)</label>
         </div>
 
         <!-- Scraping Settings Bar: Speed / Concurrency, Max Pages, Delay -->
@@ -431,12 +440,13 @@
                 <th>Site Name</th>
                 <th>Meta Title</th>
                 <th>Phone Number</th>
+                <th>Email</th>
                 <th>URL</th>
               </tr>
             </thead>
             <tbody id="websiteTableBody">
               <tr class="empty-live-row">
-                <td colspan="5">
+                <td colspan="6">
                   <div class="empty-live-state"><span>No Website results yet.</span></div>
                 </td>
               </tr>
@@ -495,6 +505,8 @@
 
   <script src="license_ui.js"></script>
   <script src="export_utils.js"></script>
+  <script src="queue_utils.js"></script>
+  <script src="queue_ui.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

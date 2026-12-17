@@ -1,4 +1,4 @@
-importScripts('license_verify.js', 'anti_block.js');
+importScripts('license_verify.js', 'anti_block.js', 'queue_utils.js');
 
 /**
  * Eclair multi-source lead scraper - Background Service Worker
@@ -29,6 +29,7 @@ const DEFAULT_STATE = {
     scrapeWebsites: true,
     websiteMaxPages: 3,
     websiteQuery: '', // empty = search each Category & Area pair
+    websiteOpenSites: false,
     websiteQueryVersion: 1
   },
   progress: {
@@ -69,7 +70,31 @@ let sourceStatus = {};
 
 function setSourceStatus(source, state, text) {
   const previous = sourceStatus[source] || {};
-  sourceStatus[source] = { label: SOURCE_LABELS[source], state, text, at: Date.now(), doneNote: previous.doneNote };
+  sourceStatus[source] = { ...previous, label: SOURCE_LABELS[source], state, text, at: Date.now() };
+}
+
+function setSourceTask(source, index, total, query, page = 1) {
+  sourceStatus[source] = {
+    ...sourceStatus[source], taskIndex: index, totalTasks: total,
+    completedTasks: sourceStatus[source]?.completedTasks || 0,
+    failedTasks: sourceStatus[source]?.failedTasks || 0, query, page
+  };
+}
+
+function finishSourceTask(source) {
+  const status = sourceStatus[source];
+  if (status && appState.status === 'running' && !sourceHalted[source]) {
+    status.completedTasks = (status.completedTasks || 0) + 1;
+  }
+}
+
+function failSourceTask(source, message) {
+  const status = sourceStatus[source];
+  if (status) {
+    status.failedTasks = (status.failedTasks || 0) + 1;
+    status.lastTaskError = message;
+  }
+  addLog(`${SOURCE_LABELS[source]} keyword failed: ${message}`, 'error');
 }
 
 function resetSourceStatus(runYelp, runMaps, runWebsites) {
@@ -263,6 +288,25 @@ function isMissingTabError(error) {
   return /no tab with id|invalid tab id|closed tab|tab (?:was |has been )?closed/i.test(String(error?.message || error));
 }
 
+function isRecoverableGoogleError(error) {
+  return isMissingTabError(error) || /frame.*(?:showing error page|was removed)|net::ERR_|ERR_(?:NETWORK_CHANGED|CONNECTION|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|TIMED_OUT)|receiving end does not exist|message port closed/i
+    .test(String(error?.message || error));
+}
+
+function isExpectedYelpDocument(actual, expected) {
+  try {
+    const a = new URL(actual);
+    const b = new URL(expected);
+    if (a.origin !== b.origin || a.pathname !== b.pathname) return false;
+    if (b.pathname === '/search') {
+      return ['find_desc', 'find_loc', 'start'].every(key =>
+        (a.searchParams.get(key) || (key === 'start' ? '0' : '')) ===
+        (b.searchParams.get(key) || (key === 'start' ? '0' : '')));
+    }
+    return true;
+  } catch (_) { return false; }
+}
+
 // Recover the current page without changing proxy identity when a Yelp tab was
 // closed. A missing tab is not evidence of a bad proxy or a solved challenge.
 async function navigateYelpTab(url, tabId = null) {
@@ -285,26 +329,51 @@ async function navigateYelpTab(url, tabId = null) {
   return tab;
 }
 
-function waitForTabLoad(tabId, timeoutMs = 18000) {
+function waitForTabLoad(tabId, timeoutMs = 18000, options = {}) {
   return new Promise((resolve) => {
     const startTime = Date.now();
-    
+    let finished = false;
+    const deadline = setTimeout(() => done(null), timeoutMs + 1000);
+    function done(value) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      resolve(value);
+    }
     function checkTab() {
-      chrome.tabs.get(tabId, (tab) => {
+      if (finished) return;
+      chrome.tabs.get(tabId, async (tab) => {
         if (chrome.runtime.lastError || !tab) {
-          return resolve(null);
+          return done(null);
         }
+        if (appState.status !== 'running' && !options.allowIdle) return done(null);
         if (tab.status === 'complete') {
-          return resolve(tab);
+          return done(tab);
+        }
+        // Read the intended Yelp DOM while slow analytics/images are still
+        // loading. No extra Yelp request, shorter pacing or fingerprint change.
+        if (options.yelpUrl) {
+          try {
+            const results = await chrome.scripting.executeScript({
+              target: { tabId }, func: collectChallengeSignals
+            });
+            if (finished) return;
+            const signals = results?.[0]?.result;
+            const challenge = signals && classifyChallenge(signals);
+            const intended = signals && isExpectedYelpDocument(signals.url, options.yelpUrl);
+            if (intended && (signals.yelpContent ||
+                ['captcha', 'hard_block'].includes(challenge?.type))) return done(tab);
+          } catch (error) {
+            if (isMissingTabError(error)) return done(null);
+          }
         }
         if (Date.now() - startTime > timeoutMs) {
-          return resolve(tab);
+          return done(tab);
         }
-        setTimeout(checkTab, 250);
+        if (!finished) setTimeout(checkTab, 250);
       });
     }
-    
-    setTimeout(checkTab, 250);
+    checkTab();
   });
 }
 
@@ -482,13 +551,24 @@ const US_PHONE_CANDIDATE = /(?:\+?1[\s.\-]*)?(?:\(\s*\d{3}\s*\)|\b\d{3})[\s.\-]*
  * Text that only looks like a number (a ZIP, an ID, a date) is never returned.
  */
 function extractPhoneFromText(text) {
-  if (!text || text === 'N/A') return 'N/A';
-  const candidates = String(text).match(US_PHONE_CANDIDATE) || [];
-  for (const candidate of candidates) {
-    const formatted = validateAccuratePhoneNumber(candidate);
-    if (formatted !== 'N/A') return formatted;
-  }
-  return 'N/A';
+  return extractPhonesFromText(text)[0] || 'N/A';
+}
+
+function extractPhonesFromText(text) {
+  if (!text || text === 'N/A') return [];
+  return [...new Set((String(text).match(US_PHONE_CANDIDATE) || [])
+    .map(validateAccuratePhoneNumber).filter(phone => phone !== 'N/A'))];
+}
+
+function extractEmailsFromText(text) {
+  // Google normalizes wrapped snippets to spaces. Join whitespace only next
+  // to an explicit @; never guess missing or obfuscated addresses.
+  const value = String(text || '').replace(/([a-z0-9._%+-])\s+@/gi, '$1@')
+    .replace(/@\s+([a-z0-9])/gi, '@$1');
+  const candidates = value.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+/gi) || [];
+  return [...new Set(candidates.filter(email => email.length <= 254 &&
+    !email.startsWith('.') && !email.includes('..') && !/\.(png|jpe?g|gif|webp|svg)$/i.test(email))
+    .map(email => email.toLowerCase()))];
 }
 
 // Sites whose homepage belongs to a directory, not to the business itself.
@@ -678,6 +758,7 @@ async function saveStreamedMapsBusiness(stream, biz) {
 let activeScrape = null;
 
 async function startScraping(userConfig) {
+  if (yelpSession.checking) await yelpSession.checking;
   if (appState.status === 'running') return;
   // Stop changes the visible status immediately, but old async phases still
   // need to unwind. Never let their finally blocks close a new run's tabs.
@@ -697,17 +778,7 @@ async function runScraping(userConfig) {
   startKeepAlive();
   appState.config = { ...appState.config, ...userConfig };
 
-  // Determine search pairs
-  let searchPairs = [];
-  if (Array.isArray(userConfig.searchPairs) && userConfig.searchPairs.length > 0) {
-    searchPairs = userConfig.searchPairs.filter(p => (p.domain && p.domain.trim()) || (p.area && p.area.trim()));
-  }
-  if (searchPairs.length === 0) {
-    searchPairs = [{
-      domain: userConfig.domain || 'Garage Doors',
-      area: userConfig.area || 'San Jose, CA'
-    }];
-  }
+  const searchPairs = EclairQueue.searchPairs(userConfig.searchPairs || []);
 
   const concurrency = Math.min(Math.max(parseInt(userConfig.concurrency, 10) || 1, 1), 3);
   appState.config.concurrency = concurrency;
@@ -716,8 +787,8 @@ async function runScraping(userConfig) {
   appState.progress = {
     currentTaskIndex: 1,
     totalTasks: searchPairs.length,
-    currentTaskDomain: searchPairs[0].domain,
-    currentTaskArea: searchPairs[0].area,
+    currentTaskDomain: searchPairs[0]?.domain || '',
+    currentTaskArea: searchPairs[0]?.area || '',
     currentPage: 1,
     currentLeadIndex: 0,
     totalLeadsOnPage: 0,
@@ -788,6 +859,8 @@ async function runScraping(userConfig) {
         setSourceStatus(source, 'stopped', `Stopped · ${gained} new this run${note}`);
       } else if (sourceHalted[source]) {
         setSourceStatus(source, 'error', `Paused for this run (blocked) · ${gained} new${note}`);
+      } else if (current.failedTasks) {
+        setSourceStatus(source, 'error', `Finished with ${current.failedTasks} failed keyword(s) · ${gained} new${note}`);
       } else {
         setSourceStatus(source, 'done', `Done · ${gained} new this run${note}`);
       }
@@ -837,11 +910,15 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
     appState.progress.currentPage = 1;
 
     const taskHeader = `[${taskIdx + 1}/${searchPairs.length}] ${domain} in ${area}`;
+    setSourceTask('yelp', taskIdx + 1, searchPairs.length, `${domain} in ${area}`);
     const seenPageSignatures = new Set();
+    let taskFailed = false;
     addLog(`${taskHeader} — Starting with ${concurrency} tabs.`, 'info');
 
     while (appState.status === 'running' && !sourceHalted.yelp && await hasValidLicense()) {
       const page = appState.progress.currentPage;
+      if (sourceStatus.yelp) sourceStatus.yelp.page = page;
+      if (yelpSession.resetRequested && !(await resetYelpAtBoundary())) break;
       if (userConfig.maxPages > 0 && page > userConfig.maxPages) {
         addLog(`${taskHeader} — Reached page limit (${userConfig.maxPages}).`, 'info');
         break;
@@ -856,11 +933,12 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
       const searchUrl = buildSearchUrl(domain, area, page);
       let listingsResult = null;
       for (let attempt = 0; attempt < 4; attempt++) {
+        if (yelpSession.resetRequested && !(await resetYelpAtBoundary())) break;
         if (!(await yelpGate())) break;
         const searchTab = await navigateYelpTab(searchUrl, appState.searchTabId);
         if (!searchTab) break;
         appState.searchTabId = searchTab.id;
-        const loaded = await waitForTabLoad(searchTab.id);
+        const loaded = await waitForTabLoad(searchTab.id, 18000, { yelpUrl: searchUrl });
         if (!loaded) continue;
         await sleep(randInt(1500, 3000));
         if (appState.status !== 'running') break;
@@ -895,6 +973,12 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
       }
 
       if (appState.status !== 'running' || sourceHalted.yelp) break;
+      if (yelpSession.resetRequested) continue;
+      if (!Array.isArray(listingsResult?.data?.listings)) {
+        taskFailed = true;
+        failSourceTask('yelp', `${taskHeader}: could not read search results after retries.`);
+        break;
+      }
 
       const listings = listingsResult?.data?.listings || [];
       appState.progress.totalLeadsOnPage = listings.length;
@@ -920,11 +1004,22 @@ async function scrapeYelpAllPairs(searchPairs, concurrency, userConfig) {
       await processListingsConcurrently(listings, page, taskHeader, domain, area, concurrency, userConfig);
 
       if (appState.status !== 'running' || sourceHalted.yelp) break;
+      // A deep reset drains the detail workers first, then retries this page.
+      // Already saved listings are skipped; no Maps/Website tabs are touched.
+      if (yelpSession.resetRequested) {
+        seenPageSignatures.delete(pageSignature);
+        continue;
+      }
 
+      // Yelp changes its pagination markup frequently. A missing "next"
+      // selector is not proof of exhaustion; keep the bounded page setting,
+      // empty-page and repeated-result checks as the source of truth.
       appState.progress.currentPage++;
       await saveState();
       await yelpPaceBetweenPages();
     }
+    if (!taskFailed) finishSourceTask('yelp');
+    await saveState();
   }
 }
 
@@ -972,7 +1067,7 @@ async function processListingsConcurrently(listings, page, taskHeader, domain, a
         appState.progress.pageStatusMessage = `${taskHeader} — Page ${page}: ${reuseSearchTab ? 1 : appState.activeDetailTabIds.size} tabs active.`;
         await saveState();
 
-        let loaded = await waitForTabLoad(detailTab.id, 16000);
+        let loaded = await waitForTabLoad(detailTab.id, 16000, { yelpUrl: item.url });
         await sleep(randInt(1200, 2500)); // Allow JS hydration
 
         if (appState.status !== 'running') break;
@@ -997,7 +1092,7 @@ async function processListingsConcurrently(listings, page, taskHeader, domain, a
           if (!detailTab) { guard = 'stop'; break; }
           if (reuseSearchTab) appState.searchTabId = detailTab.id;
           else appState.activeDetailTabIds.add(detailTab.id);
-          loaded = await waitForTabLoad(detailTab.id, 16000);
+          loaded = await waitForTabLoad(detailTab.id, 16000, { yelpUrl: item.url });
           if (!loaded) { guard = 'tab_closed'; continue; }
           await sleep(randInt(1200, 2500));
           guard = await checkDetailPage();
@@ -1069,10 +1164,12 @@ async function processListingsConcurrently(listings, page, taskHeader, domain, a
           appState.activeDetailTabIds.delete(detailTab.id);
           await chrome.tabs.remove(detailTab.id).catch(() => {});
         }
+        // A continue/error after navigation must not skip request pacing.
+        // Already-saved listings skipped before navigation need no delay.
+        if (detailTab && appState.status === 'running' && !sourceHalted.yelp && !yelpSession.resetRequested) {
+          await yelpPaceAfterListing(userConfig.delaySeconds);
+        }
       }
-
-      // Human-like random delay (4-9s) with a longer cooldown every 25-40 listings.
-      await yelpPaceAfterListing(userConfig.delaySeconds);
     }
   }
 
@@ -1108,23 +1205,13 @@ function buildWebsiteSearchUrl(query, page = 1) {
   return `https://www.google.com/search?q=${encodeURIComponent(String(query || '').trim())}&hl=en&num=10&filter=0&start=${start}`;
 }
 
-const WEBSITE_PHONE_TERMS = '"phone" OR "call"';
-
-/**
- * SEO query that brings phone numbers onto Google's first page:
- *   buildWebsitePhoneQuery('plumber', 'Austin, TX') -> plumber Austin TX "phone" OR "call"
- * Called with one argument it treats the text as a custom query and adds the
- * phone terms only when the query does not already ask for a phone or a call.
- */
+/** Custom queries are never rewritten; generated queries match the UI sample. */
 function buildWebsitePhoneQuery(keyword, area) {
-  const tidy = value => String(value || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
-  if (area === undefined) {
-    const custom = String(keyword || '').replace(/\s+/g, ' ').trim();
-    if (!custom) return '';
-    return /\b(phone|call)\b/i.test(custom) ? custom : `${custom} ${WEBSITE_PHONE_TERMS}`;
-  }
-  const base = [tidy(keyword), tidy(area)].filter(Boolean).join(' ');
-  return base ? `${base} ${WEBSITE_PHONE_TERMS}` : '';
+  const tidy = value => String(value || '').trim();
+  if (area === undefined) return tidy(keyword);
+  const service = tidy(keyword);
+  const location = tidy(area);
+  return service && location ? `${service} in ${location} "Phone"` : '';
 }
 
 /**
@@ -1133,8 +1220,8 @@ function buildWebsitePhoneQuery(keyword, area) {
  * Returns [{ query, service, area }].
  */
 function websiteQueriesFor(searchPairs, customQuery) {
-  const custom = String(customQuery || '').trim();
-  if (custom) return [{ query: buildWebsitePhoneQuery(custom), service: 'N/A', area: 'N/A' }];
+  const custom = EclairQueue.customQueries(customQuery);
+  if (custom.length) return custom.map(query => ({ query, service: 'N/A', area: 'N/A' }));
   const seen = new Set();
   const tasks = [];
   for (const pair of searchPairs || []) {
@@ -1160,16 +1247,19 @@ async function scrapeWebsitesForRun(searchPairs, userConfig) {
   if (!custom) addLog(`[Web] Searching Google for each pair: ${tasks.map(t => t.query).join(' · ')}`, 'info');
   for (let i = 0; i < tasks.length; i++) {
     if (appState.status !== 'running' || sourceHalted.web) break;
-    await scrapeWebsiteSearchPhase(tasks[i], userConfig, tasks.length > 1 ? `${i + 1}/${tasks.length} ` : '');
+    setSourceTask('web', i + 1, tasks.length, tasks[i].query);
+    const ok = await scrapeWebsiteSearchPhase(tasks[i], userConfig, tasks.length > 1 ? `${i + 1}/${tasks.length} ` : '');
+    if (ok !== false) finishSourceTask('web');
+    await saveState();
   }
   appState.config.websiteQuery = custom;
 }
 
 /**
  * Website source: scrape organic Google Search cards for one query. The phone
- * number is read from the result's title and snippet; when Google shows none,
- * the business's own page is read once (see fetchSitePhone). Descriptions are
- * used only to detect phone numbers and are not stored.
+ * contacts are read from the result's title and snippet. Only when explicitly
+ * enabled, missing phones are looked up on the business's own site.
+ * Descriptions are used for contact detection and are not stored.
  * task: { query, service, area } from websiteQueriesFor, or a plain query string.
  */
 async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
@@ -1188,16 +1278,19 @@ async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
     addLog('[Web] Website query is empty; skipping Website results.', 'warn');
     return;
   }
-  const openSites = userConfig.websiteOpenSites !== false;
+  const openSites = userConfig.websiteOpenSites === true;
 
   const taskHeader = `[Web ${label}]`.replace(' ]', ']') + ` ${query}`;
   const seenPageSignatures = new Set();
 
   let pageRetries = 0;
+  const navigationRetries = new Map();
   let webAdded = 0;
   let webSkipped = 0;
+  let failed = false;
   for (let page = 1; page <= maxPages; page++) {
       if (appState.status !== 'running' || sourceHalted.web || !(await hasValidLicense())) break;
+      if (sourceStatus.web) sourceStatus.web.page = page;
 
       appState.progress.pageStatusMessage = `${taskHeader} — Reading Google page ${page} of ${maxPages}.`;
       setSourceStatus('web', 'running', `${label}${baseQuery} · Google page ${page} of ${maxPages}`);
@@ -1205,8 +1298,14 @@ async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
       await saveState();
 
       try {
+        if (!appState.websiteSearchTabId) {
+          const tab = await tabsCall(() => chrome.tabs.create({ url: 'about:blank', active: false }));
+          appState.websiteSearchTabId = tab.id;
+        }
         await tabsCall(() => chrome.tabs.update(appState.websiteSearchTabId, { url: buildWebsiteSearchUrl(query, page) }));
-        await waitForTabLoad(appState.websiteSearchTabId, 20000);
+        if (!(await waitForTabLoad(appState.websiteSearchTabId, 20000))) {
+          throw new Error('Google search tab closed or failed to finish loading.');
+        }
         await sleep(randInt(1500, 3000));
         if (appState.status !== 'running') break;
 
@@ -1225,13 +1324,29 @@ async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
           target: { tabId: appState.websiteSearchTabId },
           files: ['content_web_search.js']
         });
-        const response = await chrome.tabs.sendMessage(appState.websiteSearchTabId, { action: 'GET_WEBSITE_RESULTS' });
+        let response = await chrome.tabs.sendMessage(appState.websiteSearchTabId, { action: 'GET_WEBSITE_RESULTS' });
+        // Google can hydrate after the load event. Retry extraction on the same
+        // document, not navigation, so user-completed consent/checks are kept.
+        for (let read = 0; read < 3 && response?.data?.results?.length === 0 &&
+          response.data.emptyReason && !response.data.blocked && !response.data.noResults; read++) {
+          if (appState.status !== 'running' || sourceHalted.web) break;
+          await sleep(1000);
+          response = await chrome.tabs.sendMessage(appState.websiteSearchTabId, { action: 'GET_WEBSITE_RESULTS' });
+        }
+        if (!Array.isArray(response?.data?.results)) throw new Error('Google extractor returned no result data; reload the extension and retry.');
         const data = response?.data || {};
         const results = Array.isArray(data.results) ? data.results : [];
 
         if (data.blocked) {
           addLog(`${taskHeader} — Google requested verification; stopping Website results for this query.`, 'warn');
+          failed = true;
+          failSourceTask('web', `${query}: Google verification is still visible.`);
           break;
+        }
+        if (!results.length && data.emptyReason) throw new Error(data.emptyReason);
+        if (sourceStatus.web?.recovery?.query === query && sourceStatus.web.recovery.page === page) {
+          sourceStatus.web.recovery.state = 'recovered';
+          sourceStatus.web.recovery.recoveredAt = Date.now();
         }
         if (results.length === 0) {
           addLog(`${taskHeader} — No organic results found on Google page ${page}.`, 'warn');
@@ -1251,10 +1366,11 @@ async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
         const fresh = [];
         for (const result of results) {
           if (!result.url) continue;
-          if (userConfig.skipDuplicates !== false && isWebsiteDuplicate(result.url)) { skipped++; continue; }
           if (fresh.some(item => listingKey(item.result.url) === listingKey(result.url))) continue;
-          const fromGoogle = extractPhoneFromText(`${result.metaTitle || ''} \n ${result.metaDescription || ''}`);
-          fresh.push({ result, phone: fromGoogle, phoneSource: fromGoogle !== 'N/A' ? 'Google' : 'N/A' });
+          const contactText = `${result.metaTitle || ''}\n${result.metaDescription || ''}`;
+          const phones = extractPhonesFromText(contactText);
+          const emails = extractEmailsFromText(contactText);
+          fresh.push({ result, phones, emails, phone: phones[0] || 'N/A', phoneSource: phones.length ? 'Google' : 'N/A' });
         }
 
         // Google showed no number for these: read each business's own page once.
@@ -1277,13 +1393,33 @@ async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
         }
 
         for (const item of fresh) {
-          if (userConfig.skipDuplicates !== false && isWebsiteDuplicate(item.result.url)) { skipped++; continue; }
+          if (appState.status !== 'running' || sourceHalted.web) break;
+          const existing = appState.websiteLeads.find(lead => listingKey(lead.url) === listingKey(item.result.url));
+          if (userConfig.skipDuplicates !== false && existing) {
+            // A later email query may find new contacts at an already saved URL.
+            // Merge evidence instead of discarding it as a duplicate.
+            existing.emails = [...new Set([...(existing.emails || []), ...(existing.email && existing.email !== 'N/A' ? [existing.email] : []), ...item.emails])];
+            existing.email = existing.emails.join('; ') || 'N/A';
+            existing.phones = [...new Set([...(existing.phones || []), ...(existing.phone && existing.phone !== 'N/A' ? [existing.phone] : []),
+              ...item.phones, ...(item.phone !== 'N/A' ? [item.phone] : [])])];
+            if ((!existing.phone || existing.phone === 'N/A') && item.phone !== 'N/A') {
+              existing.phone = item.phone;
+              existing.phoneSource = item.phoneSource;
+            }
+            existing.queries = [...new Set([...(existing.queries || [existing.query]).filter(Boolean), query])];
+            skipped++;
+            continue;
+          }
           appState.websiteLeads.unshift({
             id: 'web_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6),
             siteName: item.result.siteName || 'N/A',
             metaTitle: item.result.metaTitle || 'N/A',
             phone: item.phone,
             phoneSource: item.phoneSource,
+            phones: [...new Set([...item.phones, ...(item.phone !== 'N/A' ? [item.phone] : [])])],
+            emails: item.emails,
+            email: item.emails.join('; ') || 'N/A',
+            queries: [query],
             url: item.result.url,
             service: taskInfo.service || 'N/A',
             area: taskInfo.area || 'N/A',
@@ -1302,14 +1438,44 @@ async function scrapeWebsiteSearchPhase(task, userConfig, label = '') {
         appState.progress.pageStatusMessage = `${taskHeader} — Page ${page}: ${added} new (${fromSites} numbers read from the sites), ${skipped} already saved (skipped).`;
         addLog(appState.progress.pageStatusMessage, 'success');
         await saveState();
+        navigationRetries.delete(page);
 
-        if (results.length < 3) break;
+        if (data.hasNextPage === false) break;
         await googlePaceBetweenPages(userConfig.delaySeconds);
       } catch (err) {
+        const attempt = navigationRetries.get(page) || 0;
+        if (isRecoverableGoogleError(err) && attempt < 2 && appState.status === 'running' && !sourceHalted.web) {
+          const retry = attempt + 1;
+          navigationRetries.set(page, retry);
+          const delay = retry * 5000;
+          if (isMissingTabError(err)) {
+            const oldTabId = appState.websiteSearchTabId;
+            appState.websiteSearchTabId = null;
+            if (oldTabId != null) await chrome.tabs.remove(oldTabId).catch(() => {});
+          }
+          if (sourceStatus.web) sourceStatus.web.recovery = {
+            query, page, retry, maxRetries: 2, state: 'retrying',
+            category: /error page|net::ERR_|ERR_/i.test(err.message || '') ? 'browser-network-error' : 'tab-or-script-disconnected',
+            message: err.message, at: Date.now()
+          };
+          setSourceStatus('web', 'running', `${label}${query} · retrying Google page ${page} (${retry}/2) in ${delay / 1000}s`);
+          addLog(`${taskHeader} — Temporary Google page failure: ${err.message}. Retrying the same query/page in ${delay / 1000}s (${retry}/2); saved leads are kept.`, 'warn');
+          await saveState();
+          await sleep(delay);
+          if (appState.status !== 'running' || sourceHalted.web) break;
+          page--;
+          continue;
+        }
+        if (sourceStatus.web?.recovery?.query === query && sourceStatus.web.recovery.page === page) {
+          sourceStatus.web.recovery.state = 'exhausted';
+        }
         addLog(`${taskHeader} — Could not read Google page ${page}: ${err.message}`, 'warn');
+        failed = true;
+        failSourceTask('web', `${query}: ${err.message}`);
         break;
       }
   }
+  return !failed;
 }
 
 /**
@@ -1335,12 +1501,14 @@ async function scrapeGoogleMapsPhase(searchPairs, userConfig) {
     const domain = (searchPairs[taskIdx].domain || '').trim();
     const area = (searchPairs[taskIdx].area || '').trim();
     const taskHeader = `[Maps ${taskIdx + 1}/${searchPairs.length}] ${domain} in ${area}`;
+    setSourceTask('maps', taskIdx + 1, searchPairs.length, `${domain} in ${area}`);
 
     addLog(`${taskHeader} — Loading Google Maps.`, 'info');
     setSourceStatus('maps', 'running', `${domain} – ${area} · loading`);
     await saveState();
 
     let mapsDetailTabId = null;
+    let stream = null;
     try {
       let mapsGuard = 'retry';
       for (let attempt = 0; mapsGuard === 'retry' && attempt < 3; attempt++) {
@@ -1367,7 +1535,7 @@ async function scrapeGoogleMapsPhase(searchPairs, userConfig) {
       const detailTab = await chrome.tabs.create({ url: 'about:blank', active: false });
       mapsDetailTabId = detailTab.id;
       appState.activeDetailTabIds.add(mapsDetailTabId);
-      activeMapsStream = {
+      stream = activeMapsStream = {
         tabId: appState.mapsSearchTabId,
         domain,
         area,
@@ -1385,7 +1553,8 @@ async function scrapeGoogleMapsPhase(searchPairs, userConfig) {
       let seen = 0;
       let lastHeight = 0;
       let stable = 0;
-      const cap = maxScrolls > 0 ? maxScrolls : 60;
+      const cap = maxScrolls > 0 ? maxScrolls : Infinity;
+      let missingFeed = 0;
 
       for (let i = 0; i <= cap; i++) {
         if (appState.status !== 'running' || sourceHalted.maps || !(await hasValidLicense())) break;
@@ -1393,8 +1562,8 @@ async function scrapeGoogleMapsPhase(searchPairs, userConfig) {
         let step = null;
         try {
           step = await chrome.tabs.sendMessage(appState.mapsSearchTabId, { action: 'MAPS_STEP' });
-        } catch (_) {
-          break;
+        } catch (error) {
+          throw new Error(`Maps result tab could not be read: ${error.message}`);
         }
 
         const cards = (step && step.cards) || [];
@@ -1407,8 +1576,8 @@ async function scrapeGoogleMapsPhase(searchPairs, userConfig) {
           newThisStep++;
           setSourceStatus('maps', 'running', `${domain} – ${area} · ${seen} found · ${activeMapsStream.added} new saved`);
           // Enrich (full address) + store sequentially, without blocking the scroll.
-          activeMapsStream.queue = activeMapsStream.queue
-            .then(() => saveStreamedMapsBusiness(activeMapsStream, biz))
+          stream.queue = stream.queue
+            .then(() => saveStreamedMapsBusiness(stream, biz))
             .catch((error) => addLog(`Could not save ${biz.name || 'a Maps business'}: ${error.message}`, 'warn'));
         }
 
@@ -1418,12 +1587,15 @@ async function scrapeGoogleMapsPhase(searchPairs, userConfig) {
         if (h === 0) {
           // Feed not rendered yet — keep waiting, don't count this as settled.
           stable = 0;
+          if (++missingFeed >= 10) throw new Error('Maps result feed did not load; retry this keyword.');
         } else if (newThisStep === 0 && h === lastHeight) {
           if (++stable >= 3) break;
         } else {
+          missingFeed = 0;
           stable = 0;
           lastHeight = h;
         }
+        if (sourceStatus.maps) sourceStatus.maps.page = Math.floor(i / 6) + 1;
 
         await sleep(1200); // worker-side wait — not throttled by tab visibility
       }
@@ -1438,11 +1610,16 @@ async function scrapeGoogleMapsPhase(searchPairs, userConfig) {
       if (sourceStatus.maps) sourceStatus.maps.doneNote = `${mapsSkippedTotal} already saved (skipped)`;
       appState.progress.pageStatusMessage = `${taskHeader} — ${added} new, ${alreadySaved} already saved (skipped) of ${seen} found.`;
       addLog(appState.progress.pageStatusMessage, 'success');
+      finishSourceTask('maps');
       await saveState();
     } catch (err) {
       addLog(`Could not scrape Google Maps for ${domain} in ${area}: ${err.message}`, 'warn');
+      failSourceTask('maps', `${domain} in ${area}: ${err.message}`);
     } finally {
-      activeMapsStream = null;
+      // Drain enrichment before closing this keyword's detail tab, including
+      // when scrolling failed. Never let a callback read the next task's stream.
+      if (stream) await stream.queue;
+      if (activeMapsStream === stream) activeMapsStream = null;
       if (mapsDetailTabId) {
         appState.activeDetailTabIds.delete(mapsDetailTabId);
         await chrome.tabs.remove(mapsDetailTabId).catch(() => {});
@@ -1480,7 +1657,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     switch (request.action) {
       case 'START_SCRAPING':
-        startScraping(request.config);
+        try {
+          const config = EclairQueue.validateConfig(request.config);
+          startScraping(config).catch(error => addLog(`Could not start: ${error.message}`, 'error'));
+        } catch (error) {
+          return { success: false, error: error.message };
+        }
         return { success: true, state: getPublicState() };
 
       case 'GET_STATE':
@@ -1570,8 +1752,32 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       case 'NEW_YELP_SESSION': {
         const result = await requestNewYelpSession();
         await saveState();
-        return { success: true, ...result, sessions: getYelpSessionView(true) };
+        return { success: result.ok !== false, ...result, error: yelpSession.lastError, sessions: getYelpSessionView(true) };
       }
+
+      case 'RESET_YELP_SESSION': {
+        const result = await requestYelpReset();
+        await saveState();
+        return { success: result.ok !== false, ...result, error: yelpSession.lastError, sessions: getYelpSessionView(true) };
+      }
+
+      case 'CHECK_YELP_SESSION':
+        return { success: true, result: await checkYelpSession(), sessions: getYelpSessionView(true) };
+
+      case 'GET_DIAGNOSTICS':
+        return {
+          success: true,
+          diagnostics: {
+            generatedAt: new Date().toISOString(),
+            version: chrome.runtime.getManifest?.().version || 'unknown',
+            status: appState.status,
+            settings: { concurrency: appState.config.concurrency, maxPages: appState.config.maxPages },
+            sourceStatus,
+            yelpSession: getYelpSessionView(false),
+            challengeLog: challengeLog.slice(),
+            logs: appState.logs.slice(-100)
+          }
+        };
 
       case 'RESET_YELP_PROXIES':
         await resetBurnedProxies();

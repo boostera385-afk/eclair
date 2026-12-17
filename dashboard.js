@@ -62,6 +62,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let currentView = 'yelp'; // 'yelp' | 'maps' | 'websites'
   let searchQuery = '';
   let rowCounter = 1;
+  let configLoaded = false;
 
   // Normalised field access so filters/search/metrics work across both views.
   function mapsArea(lead) {
@@ -157,6 +158,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function addNewDashPairAndFocus(domain = '', area = '') {
+    if (dashSearchPairsContainer.children.length >= EclairQueue.MAX_TASKS) {
+      showToast('Use at most 500 keywords per run.');
+      return null;
+    }
     const newRow = createDashPairRow(domain, area, false);
     dashSearchPairsContainer.appendChild(newRow);
     updateDashTargetBadge();
@@ -196,6 +201,21 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     return pairs;
   }
+
+  function setDashPairs(pairs) {
+    dashSearchPairsContainer.replaceChildren(...pairs.map((pair, index) =>
+      createDashPairRow(pair.domain, pair.area, index === 0)));
+    updateDashTargetBadge();
+  }
+  const queueControls = EclairQueueUI.mount({
+    container: dashSearchPairsContainer, getPairs: getDashSearchPairs, setPairs: setDashPairs, notify: showToast
+  });
+  const dashWebsiteOpenSites = document.getElementById('dashWebsiteOpenSites');
+  EclairQueueUI.bindSessionActions({
+    reset: document.getElementById('dashResetYelp'), check: document.getElementById('dashCheckYelp'),
+    next: document.getElementById('dashNewYelp'), output: document.getElementById('dashYelpAccess'), notify: showToast,
+    diagnostics: document.getElementById('dashYelpDiagnostics')
+  });
 
   // 3. INITIAL DATA LOAD
   chrome.runtime.sendMessage({ action: 'GET_STATE' }, (response) => {
@@ -266,8 +286,12 @@ document.addEventListener('DOMContentLoaded', () => {
     dashSourceMaps.disabled = isRunning;
     dashSourceWebsites.disabled = isRunning;
     dashWebsiteQuery.disabled = isRunning;
+    dashWebsiteOpenSites.disabled = isRunning;
+    queueControls.setRunning(isRunning);
 
-    if (config) {
+    if (config && !configLoaded) {
+      configLoaded = true;
+      if (config.searchPairs?.length) setDashPairs(config.searchPairs);
       if (config.concurrency !== undefined) dashConcurrency.value = config.concurrency;
       if (config.maxPages !== undefined) dashMaxPages.value = config.maxPages;
       if (config.websiteMaxPages !== undefined) dashWebsitePages.value = config.websiteMaxPages;
@@ -276,6 +300,21 @@ document.addEventListener('DOMContentLoaded', () => {
       if (config.scrapeMaps !== undefined) dashSourceMaps.checked = !!config.scrapeMaps;
       if (config.scrapeWebsites !== undefined) dashSourceWebsites.checked = config.scrapeWebsites !== false;
       if (config.websiteQuery !== undefined) dashWebsiteQuery.value = config.websiteQuery;
+      dashWebsiteOpenSites.checked = config.websiteOpenSites === true;
+    }
+    dashSearchPairsContainer.querySelectorAll('input, button').forEach(input => { input.disabled = isRunning; });
+    const sourceProgress = document.getElementById('dashSourceProgress');
+    sourceProgress.replaceChildren(...Object.values(state.sourceStatus || {}).filter(entry => entry.state !== 'off').map(entry => {
+      const line = document.createElement('div');
+      line.textContent = `${entry.label}: ${EclairQueueUI.progressText(entry)}`;
+      return line;
+    }));
+    if (state.yelpSession) {
+      const session = state.yelpSession;
+      document.getElementById('dashYelpAccess').textContent = [
+        `Access: ${session.access || 'unchecked'}`, session.pendingReset ? 'Reset queued' : '',
+        session.lastError || ''
+      ].filter(Boolean).join(' · ');
     }
 
     if (logs && logs.length > 0) {
@@ -553,14 +592,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
       filtered = filtered.filter(item =>
-        [item.siteName, item.metaTitle, item.phone, item.url, item.query]
+        [item.siteName, item.metaTitle, item.phone, item.email, item.url, item.query]
           .some(value => value && String(value).toLowerCase().includes(q))
       );
     }
 
     if (filtered.length === 0) {
       websiteTableBody.innerHTML = `
-        <tr class="empty-row"><td colspan="6"><div class="empty-state">
+        <tr class="empty-row"><td colspan="7"><div class="empty-state">
           <h3>${allWebsiteLeads.length === 0 ? 'No Website results yet' : 'No matching Website results'}</h3>
           <p>${allWebsiteLeads.length === 0 ? 'Enable Websites as a source, then select Start.' : 'Try a different search or filter.'}</p>
         </div></td></tr>`;
@@ -573,6 +612,7 @@ document.addEventListener('DOMContentLoaded', () => {
         <td><span class="company-title" data-copy="${escapeHtml(item.siteName || 'N/A')}">${escapeHtml(item.siteName || 'N/A')}</span></td>
         <td><div class="copyable-cell" data-copy="${escapeHtml(item.metaTitle || 'N/A')}"><span>${escapeHtml(item.metaTitle || 'N/A')}</span></div></td>
         <td>${item.phone && item.phone !== 'N/A' ? `<div class="copyable-cell" data-copy="${escapeHtml(item.phone)}"><span>${escapeHtml(item.phone)}</span></div>` : '<span class="badge-na">N/A</span>'}</td>
+        <td><div class="copyable-cell" data-copy="${escapeHtml(item.email || 'N/A')}">${escapeHtml(item.email || 'N/A')}</div></td>
         <td>${item.url ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener" class="url-link" title="${escapeHtml(item.url)}">${escapeHtml(item.url)}</a>` : '<span class="badge-na">N/A</span>'}</td>
         <td style="text-align: center;"><button class="row-action-btn btn-delete-website-row" data-id="${escapeHtml(item.id)}" title="Delete Website result">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
@@ -649,12 +689,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const config = {
       searchPairs,
-      domain: searchPairs[0].domain,
-      area: searchPairs[0].area,
+      domain: searchPairs[0]?.domain || '',
+      area: searchPairs[0]?.area || '',
       concurrency: parseInt(dashConcurrency.value, 10) || 1,
       maxPages: parseInt(dashMaxPages.value, 10),
       websiteMaxPages: parseInt(dashWebsitePages.value, 10) || 3,
       websiteQuery: websiteSearchQuery,
+      websiteOpenSites: dashWebsiteOpenSites.checked,
       delaySeconds: parseFloat(dashDelay.value) || 1.5,
       skipDuplicates: true,
       scrapeYelp,
@@ -662,7 +703,11 @@ document.addEventListener('DOMContentLoaded', () => {
       scrapeWebsites
     };
 
-    chrome.runtime.sendMessage({ action: 'START_SCRAPING', config }, (res) => {
+    let validated;
+    try { validated = EclairQueue.validateConfig(config); }
+    catch (error) { showToast(error.message); return; }
+    chrome.runtime.sendMessage({ action: 'START_SCRAPING', config: validated }, (res) => {
+      if (!res?.success) return showToast(res?.error || 'Could not start scraping.');
       if (res && res.state) handleStateUpdate(res.state);
     });
   });
@@ -679,14 +724,17 @@ document.addEventListener('DOMContentLoaded', () => {
       return {
         label: 'Website',
         fileTag: 'Websites',
-        headers: ['Site Name', 'Meta Title', 'Phone Number', 'URL', 'Query', 'Google Page'],
+        headers: ['Site Name', 'Meta Title', 'Phone Number', 'URL', 'Query', 'Google Page', 'Email', 'All Phones', 'All Queries'],
         rows: allWebsiteLeads.map(item => [
           item.siteName || 'N/A',
           item.metaTitle || 'N/A',
           item.phone || 'N/A',
           item.url || 'N/A',
           item.query || 'N/A',
-          item.pageScraped || 'N/A'
+          item.pageScraped || 'N/A',
+          item.email || 'N/A',
+          (item.phones || []).join('; ') || item.phone || 'N/A',
+          (item.queries || []).join(' | ') || item.query || 'N/A'
         ])
       };
     }
@@ -841,9 +889,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function escapeCsv(val) {
-    if (val === null || val === undefined) return '""';
-    const str = String(val).replace(/"/g, '""');
-    return `"${str}"`;
+    return EclairExport.escapeCsvCell(val);
   }
 
   function downloadFile(content, fileName, mimeType) {

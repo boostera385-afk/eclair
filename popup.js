@@ -75,6 +75,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let currentMapsLeads = [];
   let currentWebsiteLeads = [];
   let rowCounter = 1;
+  let configLoaded = false;
 
   // 1. THEME HANDLING
   const savedTheme = localStorage.getItem('yelp_crm_theme') || 'dark';
@@ -168,6 +169,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function addNewPairAndFocus(domain = '', area = '') {
+    if (searchPairsContainer.children.length >= EclairQueue.MAX_TASKS) {
+      showToast('Use at most 500 keywords per run.');
+      return null;
+    }
     const newRow = createSearchPairRow(domain, area, false);
     searchPairsContainer.appendChild(newRow);
     updateTargetBadge();
@@ -221,6 +226,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     updateTargetBadge();
   }
+
+  const queueControls = EclairQueueUI.mount({
+    container: searchPairsContainer, getPairs: getSearchPairs, setPairs: setSearchPairs, notify: showToast
+  });
+  const websiteOpenSites = document.getElementById('websiteOpenSites');
+  EclairQueueUI.bindSessionActions({
+    reset: document.getElementById('btnDeepResetYelp'),
+    check: document.getElementById('btnCheckYelp'),
+    next: btnNewYelpSession,
+    diagnostics: document.getElementById('btnYelpDiagnostics'),
+    output: document.getElementById('yelpAccessResult'), notify: showToast
+  });
 
   // 3. PRESET PILLS
   document.querySelectorAll('.pill').forEach(pill => {
@@ -309,8 +326,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (chkSourceMaps) chkSourceMaps.disabled = isRunning;
     if (chkSourceWebsites) chkSourceWebsites.disabled = isRunning;
     if (websiteQuery) websiteQuery.disabled = isRunning;
+    websiteOpenSites.disabled = isRunning;
+    queueControls.setRunning(isRunning);
 
-    if (config) {
+    // Hydrate once; broadcasts must not overwrite the user's in-progress edits.
+    if (config && !configLoaded) {
+      configLoaded = true;
+      if (config.searchPairs?.length) setSearchPairs(config.searchPairs);
       if (config.concurrency !== undefined) selectConcurrency.value = config.concurrency;
       if (config.maxPages !== undefined) selectMaxPages.value = config.maxPages;
       if (config.websiteMaxPages !== undefined) selectWebsitePages.value = config.websiteMaxPages;
@@ -319,7 +341,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (chkSourceMaps && config.scrapeMaps !== undefined) chkSourceMaps.checked = !!config.scrapeMaps;
       if (chkSourceWebsites && config.scrapeWebsites !== undefined) chkSourceWebsites.checked = config.scrapeWebsites !== false;
       if (websiteQuery && config.websiteQuery !== undefined) websiteQuery.value = config.websiteQuery;
+      websiteOpenSites.checked = config.websiteOpenSites === true;
     }
+    searchPairsContainer.querySelectorAll('input, button').forEach(input => { input.disabled = isRunning; });
 
     // Update stats
     statLeadsCount.textContent = (leads?.length || 0) + (mapsLeads?.length || 0) + (websiteLeads?.length || 0);
@@ -359,7 +383,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     sourceStatusList.classList.remove('hidden');
     sourceStatusList.innerHTML = entries.map(entry => {
       const state = waiting.has(entry.key) ? 'waiting' : entry.state;
-      const text = waiting.has(entry.key) ? 'Waiting for you to solve a check' : entry.text;
+      const text = waiting.has(entry.key) ? 'Waiting for you to solve a check' : EclairQueueUI.progressText(entry);
       return `<div class="source-status-row state-${escapeHtml(state)}">
           <span class="source-status-dot"></span>
           <span class="source-status-name">${escapeHtml(entry.label)}</span>
@@ -444,8 +468,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     else if (view.total === 0) status = `⚪ ${view.currentLabel} · no proxies`;
     else status = `${view.healthy > 0 ? '🟢' : '🔴'} ${view.currentLabel} · ${view.healthy}/${view.total} healthy`;
     if (view.pendingNewSession) status += ' · new session queued';
+    if (view.pendingReset) status += ' · reset queued';
+    if (view.lastError) status += ` · ${view.lastError}`;
     yelpSessionStatus.textContent = status;
     yelpSessionStatus.title = status;
+    const access = document.getElementById('yelpAccessResult');
+    if (view.checkedAt && access) access.textContent = `Yelp access: ${view.access || 'unchecked'} · ${new Date(view.checkedAt).toLocaleTimeString()}${view.lastError ? ` · ${view.lastError}` : ''}`;
+    if (view.lastBlock?.secondsAfterCaptcha != null && access) {
+      access.textContent += ` · Last block ${view.lastBlock.secondsAfterCaptcha}s after verified CAPTCHA completion.`;
+    }
 
     if (bridgeStatus) {
       if (view.bridgeOnline === true) {
@@ -488,6 +519,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         : log.map(entry => `<div class="challenge-log-row">
             <span class="log-top"><span>${escapeHtml(entry.site)} · ${escapeHtml(entry.type.replace('_', ' '))}</span><span>${escapeHtml(entry.outcome)}${entry.seconds ? ` · ${entry.seconds}s` : ''}</span></span>
             <span class="log-sub">${escapeHtml(entry.time)} · ${escapeHtml([entry.search, entry.where].filter(Boolean).join(' · '))}</span>
+            ${entry.evidence ? `<span class="log-sub">Evidence: ${escapeHtml(entry.evidence)}${entry.secondsAfterCaptcha != null ? ` · ${entry.secondsAfterCaptcha}s after CAPTCHA` : ''}</span>` : ''}
             <span class="log-sub">${escapeHtml(entry.session)}${entry.ip ? ` · IP ${escapeHtml(entry.ip)}` : ''}</span>
           </div>`).join('');
     }
@@ -499,20 +531,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       renderYelpSession(res.sessions);
     }
   });
-
-  if (btnNewYelpSession) {
-    btnNewYelpSession.addEventListener('click', () => {
-      btnNewYelpSession.disabled = true;
-      chrome.runtime.sendMessage({ action: 'NEW_YELP_SESSION' }, (res) => {
-        btnNewYelpSession.disabled = false;
-        if (!res || !res.success) return showToast('Could not start a new session.');
-        if (res.sessions) renderYelpSession(res.sessions);
-        if (res.queued) showToast('New Yelp session before the next Yelp page.');
-        else if (res.ok === false) showToast('All proxies are resting. Add proxies or click "Mark all healthy".');
-        else showToast(`Yelp cookies cleared. Next run uses ${res.sessions?.currentLabel || 'a new session'}.`);
-      });
-    });
-  }
 
   function setProxyButtonsBusy(busy, label) {
     [btnSaveProxies, btnTestProxies, btnResetProxies].forEach(button => { if (button) button.disabled = busy; });
@@ -711,7 +729,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!websiteTableBody) return;
     if (!leads || leads.length === 0) {
       websiteTableBody.innerHTML = `
-        <tr class="empty-live-row"><td colspan="5">
+        <tr class="empty-live-row"><td colspan="6">
           <div class="empty-live-state"><span>No Website results yet.</span></div>
         </td></tr>`;
       return;
@@ -730,6 +748,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           <td><span class="live-table-name" data-copy="${escapeHtml(lead.siteName || 'N/A')}">${escapeHtml(lead.siteName || 'N/A')}</span></td>
           <td><span class="live-table-cell" data-copy="${escapeHtml(lead.metaTitle || 'N/A')}">${escapeHtml(lead.metaTitle || 'N/A')}</span></td>
           <td>${phone}</td>
+          <td><span class="live-table-cell" data-copy="${escapeHtml(lead.email || 'N/A')}">${escapeHtml(lead.email || 'N/A')}</span></td>
           <td>${link}</td>
         </tr>`;
     }).join('');
@@ -808,12 +827,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const config = {
       searchPairs,
-      domain: searchPairs[0].domain,
-      area: searchPairs[0].area,
+      domain: searchPairs[0]?.domain || '',
+      area: searchPairs[0]?.area || '',
       concurrency: parseInt(selectConcurrency.value, 10) || 1,
       maxPages: parseInt(selectMaxPages.value, 10),
       websiteMaxPages: parseInt(selectWebsitePages.value, 10) || 3,
       websiteQuery: websiteSearchQuery,
+      websiteOpenSites: websiteOpenSites.checked,
       delaySeconds: parseFloat(selectDelay.value) || 1.5,
       skipDuplicates: true,
       scrapeYelp,
@@ -821,7 +841,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       scrapeWebsites
     };
 
-    chrome.runtime.sendMessage({ action: 'START_SCRAPING', config }, (res) => {
+    let validated;
+    try { validated = EclairQueue.validateConfig(config); }
+    catch (error) { showToast(error.message); return; }
+    chrome.runtime.sendMessage({ action: 'START_SCRAPING', config: validated }, (res) => {
+      if (!res?.success) return showToast(res?.error || 'Could not start scraping.');
       if (res && res.state) renderState(res.state);
     });
   });
@@ -947,7 +971,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // 15. WEBSITE TABLE ACTIONS
-  const WEBSITE_HEADERS = ['Site Name', 'Meta Title', 'Phone Number', 'URL', 'Query', 'Google Page'];
+  const WEBSITE_HEADERS = ['Site Name', 'Meta Title', 'Phone Number', 'URL', 'Query', 'Google Page', 'Email', 'All Phones', 'All Queries'];
   function websiteRow(lead) {
     return [
       lead.siteName || 'N/A',
@@ -955,7 +979,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       lead.phone || 'N/A',
       lead.url || 'N/A',
       lead.query || 'N/A',
-      lead.pageScraped || 'N/A'
+      lead.pageScraped || 'N/A',
+      lead.email || 'N/A',
+      (lead.phones || []).join('; ') || lead.phone || 'N/A',
+      (lead.queries || []).join(' | ') || lead.query || 'N/A'
     ];
   }
 
@@ -1011,9 +1038,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function escapeCsv(val) {
-    if (val === null || val === undefined) return '""';
-    const str = String(val).replace(/"/g, '""');
-    return `"${str}"`;
+    return EclairExport.escapeCsvCell(val);
   }
 
   function downloadFile(content, fileName, mimeType) {

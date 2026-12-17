@@ -15,7 +15,9 @@
     'Area/Address',
     'Listing Link',
     'Website',
-    'Query'
+    'Query',
+    'Email',
+    'All Phones'
   ];
 
   const SOURCE_NAMES = { yelp: 'Yelp', maps: 'Google Maps', web: 'Website' };
@@ -63,7 +65,9 @@
       clean(lead.directions),
       clean(lead.yelpUrl),
       clean(lead.website),
-      joinQuery(lead.searchCategory, lead.searchArea)
+      joinQuery(lead.searchCategory, lead.searchArea),
+      'N/A',
+      normalizePhone(lead.phone)
     ];
   }
 
@@ -76,7 +80,9 @@
       clean(lead.address),
       clean(lead.mapsUrl),
       clean(lead.website),
-      joinQuery(lead.searchCategory, lead.searchArea)
+      joinQuery(lead.searchCategory, lead.searchArea),
+      'N/A',
+      normalizePhone(lead.phone)
     ];
   }
 
@@ -90,7 +96,9 @@
       clean(lead.area),
       clean(lead.url),
       siteOrigin(lead.url),
-      clean(lead.query)
+      clean((lead.queries || []).join(' | ') || lead.query),
+      clean(lead.email),
+      clean((lead.phones || []).map(normalizePhone).join('; ') || normalizePhone(lead.phone))
     ];
   }
 
@@ -114,7 +122,7 @@
   // read as a formula (starts with = or @) gets a leading apostrophe.
   function escapeCsvCell(value) {
     let text = value === null || value === undefined ? '' : String(value);
-    if (/^[=@]/.test(text)) text = `'${text}`;
+    if (/^\s*[=+@\-\t\r]/.test(text)) text = `'${text}`;
     return `"${text.replace(/"/g, '""')}"`;
   }
 

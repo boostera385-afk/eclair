@@ -1,7 +1,7 @@
 /**
  * Google Search organic-result extractor for Eclair's Website source.
  * Extracts organic result fields displayed by Google without visiting destination sites.
- * Descriptions are returned only so the background worker can detect a phone number.
+ * Descriptions are returned only so the worker can detect phone/email contacts.
  */
 (function () {
   if (window.__eclairWebsiteSearchLoaded) return;
@@ -35,11 +35,15 @@
     for (const candidate of preferred) {
       let node = candidate;
       for (let level = 0; node && level < 4; level++, node = node.parentElement) {
+        if (node.id === 'search' || node.id === 'rso' || node.tagName === 'MAIN' || node.tagName === 'BODY') break;
+        // Never search a wrapper containing another result: its snippet might
+        // belong to the neighboring business (including nested MjjYud groups).
+        const headings = node.querySelectorAll('h3');
+        if ([...headings].some(other => other !== heading)) break;
         if (!seen.has(node)) {
           seen.add(node);
           containers.push(node);
         }
-        if (node.id === 'search' || node.id === 'rso' || node.tagName === 'MAIN') break;
       }
     }
     return containers;
@@ -57,11 +61,13 @@
     if (!anchor || !anchor.href) return '';
     try {
       const url = new URL(anchor.href, location.href);
-      if (url.hostname.endsWith('google.com') && url.pathname === '/url') {
-        return url.searchParams.get('q') || url.searchParams.get('url') || '';
+      const google = /(^|\.)google\.(com|ca)$/.test(url.hostname);
+      if (google && url.pathname === '/url') {
+        const destination = new URL(url.searchParams.get('q') || url.searchParams.get('url') || '');
+        return /^https?:$/.test(destination.protocol) ? destination.href : '';
       }
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
-      if (url.hostname.endsWith('google.com')) return '';
+      if (google) return '';
       return url.href;
     } catch (_) {
       return '';
@@ -117,7 +123,7 @@
       const containers = resultContainers(heading, anchor);
       const block = containers[0];
       if (!block) return;
-      if (isSponsoredResult(block, anchor)) return;
+      if (containers.some(container => isSponsoredResult(container, anchor))) return;
 
       const metaTitle = heading.textContent.replace(/\s+/g, ' ').trim();
       if (!metaTitle) return;
@@ -132,7 +138,8 @@
         '.yXK7lf',
         '.lyLwlc',
         '[data-content-feature="1"]'
-      ]);
+      ]) || containers.map(container => (container.innerText || container.textContent || '').trim())
+        .reduce((longest, value) => value.length > longest.length ? value : longest, '');
 
       seen.add(url);
       results.push({
@@ -143,11 +150,31 @@
       });
     });
 
+    const bodyText = document.body?.innerText || '';
+    const consent = /(^|\.)consent\.google\.com$/i.test(new URL(location.href).hostname) ||
+      /before you continue to google/i.test(bodyText);
+    const noResults = /did not match any documents|no results found for|your search .* did not match/i.test(bodyText);
+    const current = new URL(location.href);
+    const currentStart = Number(current.searchParams.get('start')) || 0;
+    const hasNextPage = !!document.querySelector('a#pnnext, a[aria-label="Next"], a[aria-label="Next page"]') ||
+      [...document.querySelectorAll('a[href*="start="]')].some(link => {
+        try {
+          const next = new URL(link.href, location.href);
+          return next.origin === current.origin && next.pathname === '/search' &&
+            next.searchParams.get('q') === current.searchParams.get('q') &&
+            Number(next.searchParams.get('start')) > currentStart;
+        } catch (_) { return false; }
+      });
     return {
       results,
       count: results.length,
       currentUrl: location.href,
-      blocked: !!document.querySelector('form#captcha-form, #recaptcha, [aria-label*="captcha" i]')
+      noResults,
+      emptyReason: results.length || noResults ? '' : consent
+        ? 'Google requires consent. Open the search tab, complete consent, then restart this query.'
+        : 'Google result cards are unavailable or their markup changed. Inspect the search tab and retry.',
+      blocked: !!document.querySelector('form#captcha-form, #recaptcha, [aria-label*="captcha" i]'),
+      hasNextPage
     };
   }
 

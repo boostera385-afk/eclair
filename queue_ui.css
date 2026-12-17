@@ -1,0 +1,29 @@
+.queue-controls, .session-tools {
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--border-color, #7776);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.queue-controls label, .session-tools label { display: block; }
+.queue-controls p, .session-tools p { font-size: 11px; line-height: 1.5; opacity: .8; margin: 6px 0; }
+.queue-controls input { width: 80px; margin-left: 8px; }
+.queue-controls textarea, #websiteQuery, #dashWebsiteQuery {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 64px;
+  padding: 8px;
+  border: 1px solid var(--border-color, #7776);
+  border-radius: 6px;
+  background: var(--bg-input, var(--bg-secondary, #20232b));
+  color: var(--text-primary, inherit);
+  font: inherit;
+}
+.queue-controls summary { cursor: pointer; margin: 8px 0; }
+.queue-controls button, .session-tools button { padding: 6px 8px; cursor: pointer; margin: 4px 2px; }
+.queue-controls button:disabled, .session-tools button:disabled { cursor: default; opacity: .5; }
+.session-result { display: block; overflow-wrap: anywhere; line-height: 1.5; margin-top: 6px; }
+.queue-progress { padding: 8px 12px; font-size: 12px; line-height: 1.6; }
+.queue-progress div { overflow-wrap: anywhere; }
+.website-fallback { display: block; margin-top: 8px; font-size: 12px; }

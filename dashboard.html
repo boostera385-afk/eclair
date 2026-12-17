@@ -6,6 +6,7 @@
   <title>Eclair's - Dashboard</title>
   <link rel="stylesheet" href="dashboard.css">
   <link rel="stylesheet" href="license.css">
+  <link rel="stylesheet" href="queue_ui.css">
 </head>
 <body class="license-locked">
   <section class="license-gate" aria-labelledby="licenseTitle">
@@ -93,9 +94,19 @@
           </div>
 
           <div class="dash-input-sub dash-website-query">
-            <label for="dashWebsiteQuery">Website Google Query</label>
-            <input type="text" id="dashWebsiteQuery" placeholder="Leave empty to search each Category &amp; Area" value="">
-            <span class="dash-field-hint">Empty = one Google search per Category &amp; Area pair, like: plumber Austin TX "phone" OR "call". Sites with no number on Google are opened once to find it.</span>
+            <label for="dashWebsiteQuery">Website Google Queries — one per line</label>
+            <textarea id="dashWebsiteQuery" rows="3" placeholder='Handyman in Dallas, Tx "Phone"&#10;site:example.com email'></textarea>
+            <span class="dash-field-hint">Empty = search each Category &amp; Area. Custom queries are not rewritten. Read phone/email from Google titles and snippets only by default.</span>
+            <label class="website-fallback"><input type="checkbox" id="dashWebsiteOpenSites"> Also visit sites for missing phone numbers (optional)</label>
+          </div>
+          <div class="session-tools">
+            <strong>Yelp session</strong>
+            <button type="button" id="dashNewYelp">New Session</button>
+            <button type="button" id="dashResetYelp">Reset Yelp Session</button>
+            <button type="button" id="dashCheckYelp">Check Yelp access</button>
+            <button type="button" id="dashYelpDiagnostics">Download diagnostics</button>
+            <span id="dashYelpAccess" class="session-result" role="status">Yelp access not checked.</span>
+            <p>Reset clears Yelp site data, not Chrome’s complete fingerprint. Use a dedicated Chrome profile for separate session isolation. CAPTCHA solving remains manual.</p>
           </div>
 
           <div class="dash-settings-row">
@@ -256,6 +267,7 @@
         <div id="dashLiveBanner" class="dash-live-banner">
           <span id="dashLiveBannerText">Enter a category and area to begin.</span>
         </div>
+        <div id="dashSourceProgress" class="queue-progress" role="status"></div>
 
         <table class="leads-table" id="leadsTable">
           <thead>
@@ -316,13 +328,14 @@
               <th>Site Name</th>
               <th>Meta Title</th>
               <th>Phone Number</th>
+              <th>Email</th>
               <th>URL</th>
               <th style="width: 70px; text-align: center;">Actions</th>
             </tr>
           </thead>
           <tbody id="websiteTableBody">
             <tr class="empty-row">
-              <td colspan="6">
+              <td colspan="7">
                 <div class="empty-state">
                   <h3>No Website results yet</h3>
                   <p>Enable Websites as a source, then select Start.</p>
@@ -340,6 +353,8 @@
 
   <script src="license_ui.js"></script>
   <script src="export_utils.js"></script>
+  <script src="queue_utils.js"></script>
+  <script src="queue_ui.js"></script>
   <script src="dashboard.js"></script>
 </body>
 </html>

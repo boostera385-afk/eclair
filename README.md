@@ -7,7 +7,7 @@
 **by [Pastry Marketing](https://github.com/boostera385-afk)**
 
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
-[![Version](https://img.shields.io/badge/version-1.3.3-2ea043)](manifest.json)
+[![Version](https://img.shields.io/badge/version-1.4.2-2ea043)](manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Chrome](https://img.shields.io/badge/Chrome-Side%20Panel-4285F4?logo=googlechrome&logoColor=white)](#requirements)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](proxy-bridge/)
@@ -68,8 +68,8 @@ for activation.
 | | Feature | Details |
 |---|---|---|
 | 🔎 | **Three lead sources** | Yelp, Google Maps, and organic Google Search website results in one run |
-| 🧩 | **Category + Area pairs** | Repeatable rows; add as many search pairs as you need with **+ Add Pair** |
-| 🎯 | **SEO website query** | Builds `keyword area "phone" OR "call"` queries so numbers show on page one, and opens a site once when Google shows no number |
+| 🧩 | **Sequential keyword queues** | Choose 1–500 rows, use **+ Add Pair**, or bulk-paste `keyword \| city, state`; each source completes one keyword before the next |
+| 🎯 | **Website contact queries** | One exact custom query per line, or generated `Handyman in Dallas, Tx "Phone"` searches; read phones/emails directly from Google |
 | 📥 | **One-click combined export** | Tick Yelp, Google Maps and Websites and export them into one CSV with the same columns, plus per-source CSVs |
 | 🖥️ | **Live dashboard** | Real-time streaming, search, filter, copy table and export |
 | 🗂️ | **Auto-deduplication** | Duplicate destination URLs and already-saved businesses are skipped |
@@ -77,7 +77,7 @@ for activation.
 | 🛡️ | **Anti-block engine** | Captcha and "blocked" detection with automatic pause/resume (`anti_block.js`) |
 | 🎫 | **Captcha handling** | Desktop notification + toolbar `!` badge + side-panel banner; resumes the same page when solved |
 | 🌐 | **Proxy support** | SOCKS5 & HTTP proxies with auth, routed through the local Eclair Proxy Bridge |
-| 🔄 | **Yelp sessions** | Rotate proxies, clear Yelp cookies/storage, rest panicked proxies for 45 minutes |
+| 🔄 | **Yelp sessions** | New Session, safe Reset Yelp Session, live access diagnostics, and 45-minute rest timers for blocked proxies |
 | 🌗 | **Light / dark theme** | Theme toggle in the side panel |
 | 🔐 | **Offline licensing** | 15-digit license key verified locally against a bundled fingerprint catalog |
 | 🧪 | **Test suite** | Node's built-in test runner covers background, license and web-search logic |
@@ -146,7 +146,7 @@ The fast path (full walkthrough in **[SETUP.md](SETUP.md)**):
 2. Enter your 15-digit key          →  Activate
 3. Category: Plumbing               →  Area: Austin, TX   (+ Add Pair for more)
 4. Tick sources: Yelp / Maps / Websites
-5. Website Google Query: leave empty to search each pair automatically
+5. Website Google Queries: empty = search each pair, or paste one query per line
 6. Yelp Tabs: 1 tab (safest)        →  Start
 7. Solve any captcha; Eclair resumes automatically
 8. Open the dashboard               →  review, filter, export CSV/JSON
@@ -164,32 +164,65 @@ The fast path (full walkthrough in **[SETUP.md](SETUP.md)**):
 - Human-like pacing: **4–9 s** between listings, **8–15 s** between pages, and a
   **1–2 minute** cooldown every **25–40 listings**.
 - Continues through all available pages unless you set a page limit.
+- Uses ready business/search DOM without waiting for slow background resources
+  to finish loading. The intended keyword, location/page or business URL is
+  checked before using an early document. This does not increase concurrency
+  or reduce the existing pacing/cooldowns; no block-free guarantee is made.
+- A duplicate discovered after visiting a listing still receives the safety
+  delay. Already-saved listings identified before navigation are skipped
+  without an unnecessary request.
 - Saves: **Company Name, Link, Service, Mobile Number, Get Directions, Website**.
 
 ### 🗺️ Google Maps
 - Uses the same **Category + Area** rows.
-- Walks all available pages unless a page limit is set.
+- Scrolls until the results end or stop changing, unless a page limit is set.
+  **All** no longer has an implicit 60-scroll cap.
 - Saves: **Business Name, Mobile Number, Service, Area, Link, Site**.
 
 ### 🌐 Websites (Google Search)
-- Optional **Website Google Query** field.
-  - **Empty** → one SEO Google search per Category + Area pair, built so
-    phone numbers show on the first page
-    (e.g. `Plumbing Austin TX "phone" OR "call"`).
-  - **Filled** → your custom query takes priority. `"phone" OR "call"` is added
-    unless the query already mentions a phone or a call.
-- The phone number is read from the result's **title and snippet**. Only valid
-  US numbers are kept, always as `(XXX) XXX-XXXX`; a ZIP, ID or date is never
-  saved as a phone.
-- When Google shows no number, Eclair reads the **business's own page** once
-  (the result page, then its homepage) and takes the number from a
-  click-to-call link, the schema.org phone, or the page text. Directory sites
-  such as Yelp, Facebook or Angi are not opened.
+- Optional **Website Google Queries** field, **one query per line**.
+  - **Empty** → one search per complete Category + Area pair, e.g.
+    `Handyman in Dallas, Tx "Phone"`.
+  - **Filled** → custom queries take priority. Quotes, commas, spacing and
+    operators such as `site:` are preserved; email queries are not rewritten.
+- Reads complete phone numbers and emails from each result's **title/snippet**,
+  without opening destination websites by default. Valid US/Canada-format
+  numbers are stored as `(XXX) XXX-XXXX`; partial numbers are not guessed.
+- **Also visit business websites** is an explicit, off-by-default option for
+  missing phones only. It checks the result page, then its homepage, for
+  click-to-call links, schema.org phone or page text. Directory sites such as
+  Yelp, Facebook or Angi are not opened. Email extraction stays snippet-only.
+- Contacts are scoped to a single result card. A later query finding emails or
+  additional phones at a saved URL enriches that row instead of duplicating it.
 - Reads **3 Google result pages** by default (options: 1, 3, 5, 10, 20).
+- Temporary browser error pages (including “Frame with ID 0 is showing error
+  page”), VPN/network-change errors and disconnected tabs/scripts get at most
+  **two retries on the same query/page**, after **5s and 10s**. Saved results
+  are kept, and a closed Website tab is recreated without touching Yelp/Maps.
+  CAPTCHA handling stays manual; permission errors are not retried as network
+  failures. Exhausted retries mark only the affected keyword as failed.
 - **Skips** sponsored/ad results. Duplicate destination URLs are skipped.
-- Saves: **Site Name, Meta Title, Phone Number, where the number came from
-  (Google or Website), URL, Service, Area, Query (effective), Google Page**.
+- Saves the site/title/URL, first phone and its source, all phones, emails, query
+  provenance, service/area when known, and Google page.
 - Descriptions and breadcrumbs are **not** saved. Missing values show as `N/A`.
+
+### Keyword queue controls
+
+Both views have **Number of keywords** and **Bulk paste keywords**. Bulk input
+accepts one keyword per line using the first row's area, or explicit pairs:
+
+```text
+Handyman | Dallas, TX
+Plumber | Austin, TX
+Roofing | Miami, FL
+```
+
+Each source independently finishes all available results (or its configured
+limit) for keyword 1 before keyword 2. Yelp, Maps and Websites still run
+side-by-side; they do not wait for each other. Progress shows keyword index,
+completed/failed task counts and current page/results. Queues are saved when
+started and restored when reopening the panel/dashboard. Input edits are not
+overwritten by unrelated live broadcasts.
 
 > 💡 Google Maps and Websites may report **0 new** if the businesses were already
 > saved. Use a new Category / Area to find fresh leads.
@@ -204,10 +237,11 @@ Both the **side panel** and the **dashboard** have Yelp, Google Maps and Website
 checkboxes and an **Export selected** button. One click writes every selected
 source into **one CSV** where every row has the same columns:
 
-| A | B | C | D | E | F | G | H |
-|---|---|---|---|---|---|---|---|
-| Source | Business Name | Phone Number | Service | Area/Address | Listing Link | Website | Query |
+| A | B | C | D | E | F | G | H | I | J |
+|---|---|---|---|---|---|---|---|---|---|
+| Source | Business Name | Phone Number | Service | Area/Address | Listing Link | Website | Query | Email | All Phones |
 
+- The original first eight columns retain their positions; contact columns are appended.
 - Every phone number is written as `(XXX) XXX-XXXX`, whatever source it came from.
 - Rows are grouped Yelp, then Google Maps, then Websites.
 - UTF-8 BOM, CRLF line endings and fully quoted cells, so Excel and Google
@@ -223,7 +257,7 @@ it correctly). File names follow `Eclair_<Tag>_<date>.csv`.
 |---|---|---|
 | **Yelp** | `Businesses` | Company Name, Link, Service, Mobile Number, Get Directions, Website |
 | **Google Maps** | `GoogleMaps` | Business Name, Mobile Number, Service, Area, Link, Site |
-| **Websites** | `Websites` | Site Name, Meta Title, Phone Number, URL, Query, Google Page |
+| **Websites** | `Websites` | Site Name, Meta Title, Phone Number, URL, Query, Google Page, Email, All Phones, All Queries |
 
 The dashboard also supports **copy table** and exports only the **active view**
 (so filters are respected).
@@ -275,6 +309,9 @@ Eclair (Yelp + verification) → http://127.0.0.1:8082 → proxy #2
 | Button | What it does |
 |---|---|
 | **New Session** | Switches Yelp to the next healthy proxy and clears Yelp cookies/storage |
+| **Reset Yelp Session** | Drains active Yelp workers, recreates its scraper tabs, resets Yelp site data, and retries the current page; saved leads and other sources are preserved |
+| **Check Yelp access** | Classifies current Yelp access separately from proxy connectivity; when idle, uses a temporary Yelp tab and restores proxy settings afterward |
+| **Download diagnostics** | Saves Eclair activity, challenge evidence/timing and public session/proxy status as JSON; excludes proxy passwords, cookies and license keys |
 | **Save & test** | Saves the pasted proxies and tests each one |
 | **Test again** | Re-tests saved proxies (exit IP, location, errors) |
 | **Mark all healthy** | Clears the 45-minute rest on proxies that were blocked |
@@ -282,6 +319,9 @@ Eclair (Yelp + verification) → http://127.0.0.1:8082 → proxy #2
 Each proxy shows its detected type (SOCKS5/HTTP), exit IP and location — or the
 reason it failed (wrong password, unreachable…). Proxies that fail the test are
 skipped when a run starts. Blocked proxies rest for **45 minutes**.
+Configured bridge failures and proxy-control conflicts stop Yelp rather than
+silently using your direct IP. Session-reset failures are shown as errors,
+never as successful resets.
 
 ---
 
@@ -320,6 +360,23 @@ Every Yelp, Google Maps and Google Search page is checked after it loads.
   reload. **Three blocked sessions in a row** stop Yelp for the run.
 - **New Session** — moves to the next healthy proxy and clears Yelp cookies and
   storage.
+- **Reset Yelp Session** is a separate, stronger tab/site-data recovery path,
+  not a complete fingerprint change. During an active Yelp task it waits for
+  detail workers to drain and retries the same search page, skipping saved
+  listings. If Yelp has already finished or halted while another source is
+  active, stop the run before resetting.
+- **Fingerprint limits:** changing proxies or clearing site data does not
+  replace Chrome's TLS, canvas/WebGL, font or hardware characteristics. No
+  full-fingerprint rotation or guaranteed unblock is claimed. A dedicated
+  Chrome profile separates sessions, but does not guarantee Yelp access.
+- **CAPTCHA completion requires real content.** Two consecutive inspections of
+  actual Yelp business/search content are required, even after "I solved it."
+  A blank page or failed script inspection cannot count as solved.
+- **Post-CAPTCHA blocks:** diagnostics record the session, block evidence, start/
+  finish timestamps and seconds since verified completion. If no proxy is
+  eligible, the log says **rotation-failed**, not **auto-rotated**, and keeps
+  the observed block status. Rest timers are preserved; they are not reset
+  automatically. Passing a connectivity/IP test still does not prove Yelp access.
 
 ---
 
@@ -352,6 +409,8 @@ Eclair/
 ├── content_maps.js            # Content script: Google Maps
 ├── content_web_search.js      # Content script: Google Search (websites)
 ├── export_utils.js            # Combined export: one column layout for all sources
+├── queue_utils.js              # Shared queue parsing and worker validation
+├── queue_ui.js / queue_ui.css # Shared queue and Yelp session controls
 ├── license_catalog.js         # Bundled fingerprint catalog
 ├── license_verify.js          # Local key verification
 ├── license_ui.js / license.css# Shared license UI
@@ -382,8 +441,28 @@ Run the test suite with **Node's built-in test runner** (no dependencies):
 node --test
 ```
 
-Covers background orchestration, the website query builder and phone reader,
-the combined export, license verification, and the web-search content script.
+Covers sequential three-keyword queues on all sources, Maps feeds exceeding
+60 scrolls, website-only runs, phone/email snippet extraction, duplicate
+enrichment, safe Yelp resets, proxy failures, bounded Google error-page
+recovery, Yelp DOM readiness and duplicate pacing, and exports.
+
+Run the portable scraper tests without the private license issuer fixtures:
+
+```bash
+node --test tests/background.test.js tests/content_web_search.test.js tests/export.test.js tests/queue.test.js
+```
+
+Optional isolated real-Chrome UI smoke tests (PowerShell):
+
+```powershell
+$env:ECLAIR_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node --test tests/ui.test.js
+```
+
+The UI tests use temporary profiles and mocked extension APIs, never personal
+profiles or live scraping requests. Without `ECLAIR_CHROME`, they are skipped.
+Automated fixture tests do not prove live Google markup or Yelp proxy access;
+check your actual installation with **Check Yelp access** and a small test run.
 
 The license tests read keys from a sibling `../license-issuer` folder that is
 not part of this repository, so they fail when that folder is absent.
@@ -400,6 +479,7 @@ not part of this repository, so they fail when that folder is absent.
 | Yelp shows "You have been blocked" | Eclair switches proxy automatically, or click **New Session** |
 | Captcha keeps appearing | Solve it; if it repeats a lot, click **New Session** or add more proxies |
 | Maps / Websites save 0 new | Those businesses are already saved — use a new Category / Area |
+| Websites shows “Frame with ID 0 is showing error page” | Eclair retries the same page twice. If both fail, inspect the Google tab and VPN/network connection; retry the affected query once connectivity is stable |
 | Side panel says RUNNING but nothing happens | Click **Stop**, then **Start** again |
 
 ---
@@ -443,7 +523,8 @@ and deletes its folder and saved proxies. Eclair's leads are **not** affected.
 <summary><b>Do I need the proxy bridge?</b></summary>
 
 No. The bridge is only needed for **SOCKS5 or username/password proxies**. Without
-it, Yelp uses your own IP for that run (Eclair shows a notification).
+configured proxies, Yelp can use your own IP. If you configured bridge proxies
+and the bridge is offline, Yelp stops instead of falling back to your IP.
 </details>
 
 <details>

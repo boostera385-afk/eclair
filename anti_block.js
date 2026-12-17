@@ -48,6 +48,15 @@ const yelpSession = {
   consecutiveRotations: 0,
   rotating: null,
   manualRequested: false,
+  resetRequested: false,
+  lastError: '',
+  needsReset: false,
+  access: 'unchecked',
+  checkedAt: null,
+  checking: null,
+  lastSolvedAt: null,
+  lastSolvedSession: null,
+  lastBlock: null,
   proxyApplied: false,
   listingsSinceCooldown: 0,
   nextCooldownAt: 30,
@@ -261,7 +270,16 @@ function buildYelpPacScript(proxy) {
 // ---------------------------------------------------------------------------
 
 async function applyYelpProxy(proxy) {
-  if (!chrome.proxy?.settings) return false;
+  if (!chrome.proxy?.settings) {
+    if (!proxy) return true;
+    yelpSession.lastError = 'Chrome proxy API is unavailable.';
+    return false;
+  }
+  if (proxy && /^socks/.test(proxy.scheme) && proxy.username && !proxy.upstream) {
+    yelpSession.lastError = 'Authenticated SOCKS proxies require the Eclair Proxy Bridge. Start it and Save & test again.';
+    addLog(yelpSession.lastError, 'error');
+    return false;
+  }
   try {
     if (!proxy) {
       if (yelpSession.proxyApplied) await chrome.proxy.settings.clear({ scope: 'regular' });
@@ -276,10 +294,13 @@ async function applyYelpProxy(proxy) {
     const current = await chrome.proxy.settings.get({ incognito: false });
     if (current && current.levelOfControl && current.levelOfControl !== 'controlled_by_this_extension') {
       addLog('Another extension or policy controls Chrome proxy settings; Yelp proxy may not apply. Disable other proxy/VPN extensions.', 'error');
+      yelpSession.lastError = 'Another extension or policy controls Chrome’s proxy. Disable it and retry.';
+      return false;
     }
     return true;
   } catch (err) {
     addLog(`Could not apply Yelp proxy: ${err.message}`, 'error');
+    yelpSession.lastError = `Could not apply Yelp proxy: ${err.message}`;
     return false;
   }
 }
@@ -304,7 +325,10 @@ if (chrome.webRequest?.onAuthRequired) {
 
 /** Removes Yelp cookies (whole registrable domain), storage and caches only. */
 async function clearYelpData() {
-  if (!chrome.browsingData?.remove) return;
+  if (!chrome.browsingData?.remove) {
+    yelpSession.lastError = 'Chrome site-data reset API is unavailable. Reload the extension and retry.';
+    return false;
+  }
   try {
     await chrome.browsingData.remove({ origins: YELP_ORIGINS }, {
       cookies: true,
@@ -314,8 +338,11 @@ async function clearYelpData() {
       serviceWorkers: true,
       fileSystems: true
     });
+    return true;
   } catch (err) {
     addLog(`Could not clear Yelp cookies: ${err.message}`, 'warn');
+    yelpSession.lastError = `Could not reset Yelp site data: ${err.message}`;
+    return false;
   }
 }
 
@@ -363,23 +390,29 @@ function bumpProxyStat(proxy, field, amount = 1) {
 async function newYelpSession(reason = 'manual') {
   if (yelpSession.rotating) return yelpSession.rotating;
   yelpSession.rotating = (async () => {
+    yelpSession.lastError = '';
     const previous = yelpSession.current;
-    if (previous && reason !== 'start') burnProxy(previous, reason);
+    if (previous && !['start', 'manual', 'reset'].includes(reason)) burnProxy(previous, reason);
 
     const hasProxies = yelpSession.proxies.length > 0;
     const next = hasProxies ? pickNextProxy() : null;
     if (hasProxies && !next) {
       addLog('All Yelp proxies are resting after blocks. Add more proxies or wait, then click New Session.', 'error');
+      yelpSession.lastError = 'No eligible Yelp proxies. Wait for rest timers or fix/add proxies, then test again.';
+      await persistYelpSessionState();
       return false;
     }
 
     yelpSession.sessionId = randomSessionId();
+    yelpSession.needsReset = true;
     yelpSession.sessionNumber++;
     yelpSession.current = next;
     yelpSession.listingsSinceCooldown = 0;
     yelpSession.nextCooldownAt = randInt(25, 40);
-    if (appState.status === 'running') await applyYelpProxy(next);
-    await clearYelpData();
+    if (appState.status === 'running' && !(await applyYelpProxy(next))) return false;
+    if (!(await clearYelpData())) return false;
+    yelpSession.needsReset = false;
+    yelpSession.access = 'unchecked';
     if (next) {
       bumpProxyStat(next, 'lastUsed', 0);
       yelpSession.stats[proxyKey(next)].lastUsed = Date.now();
@@ -401,6 +434,8 @@ async function startYelpSessions() {
   sourceHalted.yelp = false;
   yelpSession.consecutiveRotations = 0;
   yelpSession.manualRequested = false;
+  yelpSession.resetRequested = false;
+  yelpSession.lastError = '';
   if (yelpSession.mode === 'bridge') {
     if (await refreshBridgeStatus()) {
       // Never send Yelp through a proxy whose last connectivity test failed.
@@ -418,12 +453,25 @@ async function startYelpSessions() {
     } else {
       yelpSession.proxies = [];
       yelpSession.current = null;
-      const msg = 'Eclair Proxy Bridge is not running, so Yelp uses your own IP this run. Start it: run restart_bridge.bat in %LOCALAPPDATA%\\EclairProxyBridge, or setup_bridge.bat in the Eclair proxy-bridge folder.';
+      sourceHalted.yelp = true;
+      const msg = 'Yelp stopped: the configured proxy bridge is offline. Start proxy-bridge\\setup_bridge.bat or restart_bridge.bat, then test again. Your direct IP was not used.';
+      yelpSession.lastError = msg;
       addLog(msg, 'error');
       notifySimple('eclair-bridge-offline', 'Proxy bridge not running', msg);
+      return false;
     }
   }
   if (yelpSession.proxies.length === 0) {
+    if (yelpSession.proxyText.split(/\r?\n/).some(line => line.trim() && !line.trim().startsWith('#'))) {
+      yelpSession.lastError = 'No usable proxies were loaded from your saved configuration. Fix and test the proxy list, or explicitly clear it to use your own IP.';
+      sourceHalted.yelp = true;
+      addLog(yelpSession.lastError, 'error');
+      return false;
+    }
+    if (yelpSession.needsReset) {
+      if (!(await clearYelpData())) { sourceHalted.yelp = true; return false; }
+      yelpSession.needsReset = false;
+    }
     addLog('Yelp is using your own IP. Add proxies under "Yelp Session" to rotate IPs when Yelp blocks.', 'warn');
     yelpSession.current = null;
     yelpSession.sessionNumber++;
@@ -431,11 +479,14 @@ async function startYelpSessions() {
     return true;
   }
   // Reuse the proxy picked by an idle New Session click, else take the next one.
-  const keep = yelpSession.current && !isBurned(yelpSession.current) &&
+  const keep = !yelpSession.needsReset && yelpSession.current && !isBurned(yelpSession.current) &&
     yelpSession.proxies.some(proxy => proxyKey(proxy) === proxyKey(yelpSession.current))
     ? yelpSession.current : null;
   if (keep) {
-    await applyYelpProxy(keep);
+    if (!(await applyYelpProxy(keep))) {
+      sourceHalted.yelp = true;
+      return false;
+    }
     addLog(`Yelp session #${yelpSession.sessionNumber}: ${proxyLabel(keep)}.`, 'info');
     return true;
   }
@@ -456,6 +507,7 @@ async function endYelpSessions() {
 /** Every Yelp navigation waits here while a captcha or rotation is in progress. */
 async function yelpGate() {
   while (appState.status === 'running' && !sourceHalted.yelp) {
+    if (yelpSession.resetRequested) return false;
     if (challengeState.yelp) { await challengeState.yelp.done; continue; }
     if (yelpSession.rotating) { await yelpSession.rotating; continue; }
     if (yelpSession.manualRequested) {
@@ -608,9 +660,12 @@ function classifyChallenge(signals) {
   }
 
   if (/(^|\.)yelp\.(com|ca)$/.test(host) || /(^|\.)captcha-delivery\.com$/.test(host)) {
-    if (signals.verification?.kind === 'hard_block' || lower.includes('you have been blocked') || title.includes('you have been blocked')) {
+    if (signals.verification?.kind === 'hard_block' || lower.trimStart().startsWith('you have been blocked') ||
+        (!signals.yelpContent && lower.includes('you have been blocked')) || title.includes('you have been blocked')) {
       const frameNote = signals.verification?.kind === 'hard_block' ? ' The verification service returned a block, not a solvable CAPTCHA.' : '';
-      return { type: 'hard_block', site: 'Yelp', ip, ref, detail: `Yelp blocked this session${ip ? ` (IP ${ip})` : ''}.${frameNote}` };
+      return { type: 'hard_block', site: 'Yelp', ip, ref,
+        evidence: signals.verification?.kind === 'hard_block' ? `verification-frame:${signals.verification.host || ''}${signals.verification.path || ''}` : 'page-block-message',
+        detail: `Yelp blocked this session${ip ? ` (IP ${ip})` : ''}.${frameNote}` };
     }
     if (signals.verification || (signals.captchaWidget && !signals.yelpContent) || lower.includes('verify you are human') || lower.includes('are you a robot') ||
         lower.includes("verify that you're not a robot") || lower.includes('complete the security check')) {
@@ -632,7 +687,7 @@ async function detectChallenge(tabId) {
     return { type: 'ok' };
   }
   const signals = results?.[0]?.result;
-  return signals ? classifyChallenge(signals) : { type: 'ok' };
+  return signals ? { ...classifyChallenge(signals), contentReady: signals.yelpContent } : { type: 'ok' };
 }
 
 /**
@@ -644,6 +699,19 @@ async function detectChallenge(tabId) {
  */
 async function guardChallenge(source, tabId, context = {}) {
   const found = await detectChallenge(tabId);
+  if (source === 'yelp') {
+    yelpSession.access = found.type === 'ok' ? (found.contentReady ? 'accessible' : 'not_ready') : found.type;
+    yelpSession.checkedAt = Date.now();
+    if (found.type === 'hard_block') {
+      yelpSession.lastBlock = {
+        at: Date.now(), sessionNumber: yelpSession.sessionNumber,
+        where: context.where || '', search: context.search || '',
+        evidence: found.evidence || '', ref: found.ref || '',
+        secondsAfterCaptcha: yelpSession.lastSolvedAt && yelpSession.lastSolvedSession === yelpSession.sessionNumber
+          ? Math.round((Date.now() - yelpSession.lastSolvedAt) / 1000) : null
+      };
+    }
+  }
   if (found.type === 'gone') return source === 'yelp' ? 'tab_closed' : 'ok';
   if (found.type === 'ok') return 'ok';
   if (source !== 'yelp' && found.type === 'net_error') return 'ok';
@@ -654,20 +722,30 @@ async function guardChallenge(source, tabId, context = {}) {
 
   // A hard block / dead proxy cannot be solved by a human; rotate when we can.
   if (source === 'yelp' && found.type !== 'captcha' && yelpSession.proxies.length > 0) {
-    recordChallenge({ source, ...found, context, proxyLabel: proxyLabel(yelpSession.current), startedAt: Date.now() }, 'auto-rotated');
+    const entry = { source, ...found, context, proxyLabel: proxyLabel(yelpSession.current),
+      sessionNumber: yelpSession.sessionNumber, startedAt: Date.now(),
+      secondsAfterCaptcha: found.type === 'hard_block' ? yelpSession.lastBlock?.secondsAfterCaptcha ?? null : null };
     addLog(`${found.detail} Switching to a new Yelp session.`, 'warn');
-    return rotateYelpOrStop(found.type);
+    const result = await rotateYelpOrStop(found.type);
+    recordChallenge(entry, result === 'retry' ? 'auto-rotated' : 'rotation-failed');
+    return result;
   }
 
   const outcome = await waitForHuman(source, tabId, found, context);
   if (outcome === 'solved') {
-    if (source === 'yelp') yelpSession.consecutiveRotations = 0;
+    if (source === 'yelp') {
+      yelpSession.consecutiveRotations = 0;
+      yelpSession.lastSolvedAt = Date.now();
+      yelpSession.lastSolvedSession = yelpSession.sessionNumber;
+      yelpSession.access = 'accessible';
+    }
     // waitForHuman already verified that the challenge disappeared. Reloading
     // discards the page the user unlocked and can immediately trigger it again.
     return 'ok';
   }
   if (outcome === 'stopped') return 'stop';
   if (outcome === 'tab_closed') return 'tab_closed';
+  if (outcome === 'reset') return 'retry';
   if (source === 'yelp') {
     const reason = outcome === 'blocked' ? 'hard_block' : outcome === 'timeout' ? 'captcha timeout' : 'skipped';
     return rotateYelpOrStop(reason);
@@ -692,6 +770,8 @@ async function waitForHuman(source, tabId, found, context) {
     detail: found.detail || 'Verification required.',
     ip: found.ip || '',
     ref: found.ref || '',
+    evidence: found.evidence || '',
+    sessionNumber: source === 'yelp' ? yelpSession.sessionNumber : null,
     tabId,
     context,
     proxyLabel: source === 'yelp' ? proxyLabel(yelpSession.current) : 'Direct (your IP)',
@@ -713,10 +793,12 @@ async function waitForHuman(source, tabId, found, context) {
   let okStreak = 0;
   try {
     while (appState.status === 'running') {
+      if (source === 'yelp' && yelpSession.resetRequested) { outcome = 'reset'; break; }
       if (challenge.resolution === 'skip') { outcome = 'skipped'; break; }
       if (Date.now() >= challenge.timeoutAt) { outcome = 'timeout'; break; }
       await sleep(CHALLENGE_POLL_MS);
       if (appState.status !== 'running') break;
+      if (source === 'yelp' && yelpSession.resetRequested) { outcome = 'reset'; break; }
       if (challenge.resolution === 'skip') { outcome = 'skipped'; break; }
 
       const now = await detectChallenge(tabId);
@@ -731,14 +813,19 @@ async function waitForHuman(source, tabId, found, context) {
         outcome = 'blocked';
         break;
       }
-      if (now.type === 'ok') {
+      // A disappearing CAPTCHA iframe can leave a blank/transitional page.
+      // Only real Yelp business/search content counts as a completed check.
+      const contentReady = source !== 'yelp' || now.contentReady === true;
+      if (now.type === 'ok' && contentReady) {
         okStreak++;
-        if (okStreak >= 2 || challenge.resolution === 'solved') { outcome = 'solved'; break; }
+        if (okStreak >= 2 || (source !== 'yelp' && challenge.resolution === 'solved')) { outcome = 'solved'; break; }
       } else {
         okStreak = 0;
         if (challenge.resolution === 'solved') {
           challenge.resolution = null;
-          addLog(`${challenge.site} check is still showing; finish it in the tab.`, 'warn');
+          addLog(now.type === 'ok' && !contentReady
+            ? 'Yelp business results have not loaded after verification. Keep the tab open; waiting for the real page.'
+            : `${challenge.site} check is still showing; finish it in the tab.`, 'warn');
           await saveState();
         }
       }
@@ -756,7 +843,8 @@ async function waitForHuman(source, tabId, found, context) {
       skipped: [`${challenge.site} check skipped.`, 'warn'],
       tab_closed: [`${challenge.site} verification tab was closed. Reopening the same page; the proxy will not be rested for a closed tab.`, 'warn'],
       blocked: [`${challenge.site} changed from a verification check to "You have been blocked". A successful CAPTCHA does not guarantee Yelp will accept this session.`, 'error'],
-      stopped: [`${challenge.site} check closed because the run stopped.`, 'info']
+      stopped: [`${challenge.site} check closed because the run stopped.`, 'info'],
+      reset: ['Yelp session reset queued. Retrying this page after detail workers finish.', 'info']
     };
     addLog(...messages[outcome]);
   }
@@ -862,6 +950,12 @@ function recordChallenge(challenge, outcome) {
     where: challenge.context?.where || '',
     session: challenge.proxyLabel || '',
     ip: challenge.ip || '',
+    ref: challenge.ref || '',
+    evidence: challenge.evidence || '',
+    sessionNumber: challenge.sessionNumber ?? yelpSession.sessionNumber,
+    startedAt: challenge.startedAt || Date.now(),
+    finishedAt: Date.now(),
+    secondsAfterCaptcha: challenge.secondsAfterCaptcha ?? null,
     outcome,
     seconds: Math.round((Date.now() - (challenge.startedAt || Date.now())) / 1000)
   });
@@ -950,6 +1044,16 @@ async function resetBurnedProxies() {
 
 /** New Session button. While running it rotates before the next Yelp page. */
 async function requestNewYelpSession() {
+  if (yelpSession.checking) {
+    yelpSession.lastError = 'Wait for the Yelp access check to finish.';
+    return { ok: false, queued: false };
+  }
+  if (appState.status !== 'running' && activeScrape) await activeScrape;
+  if (appState.status === 'running' && (sourceHalted.yelp || appState.config.scrapeYelp === false ||
+      (sourceStatus.yelp && sourceStatus.yelp.state !== 'running'))) {
+    yelpSession.lastError = 'Yelp is not active. Stop this run before starting a new Yelp session.';
+    return { ok: false, queued: false };
+  }
   if (appState.status === 'running' && appState.config.scrapeYelp !== false && !sourceHalted.yelp) {
     if (challengeState.yelp) {
       resolveChallenge('yelp', 'skip');
@@ -962,6 +1066,86 @@ async function requestNewYelpSession() {
   await loadYelpSessionSettings();
   const ok = await newYelpSession('manual');
   return { queued: false, ok };
+}
+
+/**
+ * Deep reset is performed only at the search-page boundary, after all detail
+ * workers have drained. That prevents tab closure racing an extraction.
+ */
+async function requestYelpReset() {
+  if (yelpSession.checking) {
+    yelpSession.lastError = 'Wait for the Yelp access check to finish.';
+    return { ok: false, queued: false };
+  }
+  if (appState.status !== 'running' && activeScrape) await activeScrape;
+  if (appState.status === 'running') {
+    if (sourceHalted.yelp || appState.config.scrapeYelp === false ||
+        (sourceStatus.yelp && sourceStatus.yelp.state !== 'running')) {
+      yelpSession.lastError = 'Yelp is not active. Stop the current run, then reset and start Yelp again.';
+      return { ok: false, queued: false };
+    }
+    yelpSession.resetRequested = true;
+    addLog('Reset Yelp Session queued: finish active workers, reset Yelp site data and tabs, then retry the current page.', 'info');
+    return { ok: true, queued: true };
+  }
+  await loadYelpSessionSettings();
+  return { ok: await resetYelpAtBoundary(), queued: false };
+}
+
+async function resetYelpAtBoundary() {
+  yelpSession.resetRequested = false;
+  yelpSession.manualRequested = false;
+  const tabId = appState.searchTabId;
+  appState.searchTabId = null;
+  if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {});
+  const ok = await newYelpSession('reset');
+  if (!ok) sourceHalted.yelp = true;
+  else {
+    sourceHalted.yelp = false;
+    yelpSession.consecutiveRotations = 0;
+  }
+  // The navigator is recreated by navigateYelpTab on the next attempt.
+  return ok;
+}
+
+async function checkYelpSession() {
+  if (yelpSession.checking) return yelpSession.checking;
+  yelpSession.checking = (async () => {
+    if (appState.status !== 'running' && activeScrape) await activeScrape;
+    const running = appState.status === 'running';
+    let tabId = running ? appState.searchTabId : null;
+    let temporary = false;
+    try {
+      if (running && (!tabId || sourceHalted.yelp)) throw new Error('No active Yelp tab. Stop this run and check again.');
+      if (!running) {
+        if (!(await startYelpSessions())) throw new Error(yelpSession.lastError || 'Yelp proxy is not ready.');
+        if (!(await applyYelpProxy(yelpSession.current))) throw new Error(yelpSession.lastError);
+        const tab = await chrome.tabs.create({ url: buildSearchUrl('Handyman', 'Dallas, TX'), active: false });
+        tabId = tab.id;
+        temporary = true;
+        if (!(await waitForTabLoad(tabId, 20000, { allowIdle: true, yelpUrl: buildSearchUrl('Handyman', 'Dallas, TX') }))) throw new Error('Yelp check tab closed.');
+      }
+      const results = await chrome.scripting.executeScript({ target: { tabId }, func: collectChallengeSignals });
+      const signals = results?.[0]?.result;
+      if (!signals || !/(^|\.)yelp\.(com|ca)$|(^|\.)captcha-delivery\.com$/.test(signals.host || '')) {
+        throw new Error('Yelp page is not ready. Try the check again after it loads.');
+      }
+      const found = classifyChallenge(signals);
+      yelpSession.access = found.type === 'ok' ? (signals.yelpContent ? 'accessible' : 'not_ready') : found.type;
+      yelpSession.lastError = '';
+      return { access: yelpSession.access, detail: found.detail || (signals.yelpContent ? 'Yelp content is currently accessible. This is not a guarantee against later blocks.' : 'Yelp has not rendered business results yet; check again.') };
+    } catch (error) {
+      yelpSession.access = 'connection_error';
+      yelpSession.lastError = error.message;
+      return { access: yelpSession.access, detail: error.message };
+    } finally {
+      yelpSession.checkedAt = Date.now();
+      if (temporary) await chrome.tabs.remove(tabId).catch(() => {});
+      if (!running) await endYelpSessions();
+    }
+  })();
+  try { return await yelpSession.checking; }
+  finally { yelpSession.checking = null; }
 }
 
 function getYelpSessionView(includeSecrets = false) {
@@ -1002,6 +1186,11 @@ function getYelpSessionView(includeSecrets = false) {
     halted: sourceHalted.yelp,
     rotating: !!yelpSession.rotating,
     pendingNewSession: yelpSession.manualRequested,
+    pendingReset: yelpSession.resetRequested,
+    lastError: yelpSession.lastError,
+    access: yelpSession.access,
+    checkedAt: yelpSession.checkedAt,
+    lastBlock: yelpSession.lastBlock,
     proxies,
     challengeLog: challengeLog.slice(-30).reverse()
   };
